@@ -42,6 +42,8 @@ It is one part of a larger sorting cell (6-axis robot arm, digital twin, web das
 
 ## How it works
 
+> New to machine vision? [How it was built](docs/how-it-was-built.md) explains every step below with figures from real frames.
+
 ```mermaid
 flowchart LR
     CAM["2K webcam<br/>2560×1440, 30 fps<br/>fixed exposure"] --> ARR
@@ -188,6 +190,7 @@ docs/                        design notes and the Vietnamese operator guide
 
 | Document | Content |
 |---|---|
+| [docs/how-it-was-built.md](docs/how-it-was-built.md) | **Start here:** how the station was built step by step, every algorithm with figures from real frames, and the field faults |
 | [docs/station_auto_cycle.md](docs/station_auto_cycle.md) | Automatic cycle, field faults and how each was fixed |
 | [docs/esp32_contract.md](docs/esp32_contract.md) | UDP protocol between PC and ESP32 |
 | [docs/architecture.md](docs/architecture.md) | Software architecture |

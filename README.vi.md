@@ -42,6 +42,8 @@ Trạm đặt phía trên băng tải rộng 100 mm, là một khâu của ô ph
 
 ## Nguyên lý hoạt động
 
+> Mới học thị giác máy? [Quy trình xây dựng](docs/vi/QUY_TRINH_XAY_DUNG.md) giải thích từng bước bên dưới, có hình minh họa từ ảnh thật.
+
 ```mermaid
 flowchart LR
     CAM["Webcam 2K<br/>2560×1440, 30 khung/s<br/>khóa phơi sáng"] --> ARR
@@ -168,6 +170,7 @@ Sơ đồ đấu nối: [`hardware/esp32_conveyor_schematic.png`](hardware/esp32
 
 | Tài liệu | Nội dung |
 |---|---|
+| [docs/vi/QUY_TRINH_XAY_DUNG.md](docs/vi/QUY_TRINH_XAY_DUNG.md) | **Nên đọc trước:** trạm được làm ra từng bước thế nào, mỗi thuật toán có hình từ ảnh thật, và các lỗi gặp khi chạy thật |
 | [docs/vi/Giai_thich_nguyen_ly_Vision.pdf](docs/vi/Giai_thich_nguyen_ly_Vision.pdf) | Giải thích Vision cho người mới, có hình và hỏi đáp |
 | [docs/vi/HUONG_DAN_VAN_HANH.md](docs/vi/HUONG_DAN_VAN_HANH.md) | Hướng dẫn cài đặt, vận hành, xử lý sự cố |
 | [docs/station_auto_cycle.md](docs/station_auto_cycle.md) | Chu trình tự động, các lỗi gặp trên trạm và cách sửa |
