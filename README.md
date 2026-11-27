@@ -1,305 +1,215 @@
+<div align="center">
+
 # Parcel Vision System
 
-Hệ thống thị giác máy phục vụ kiểm tra kiện hàng trên băng tải, kết hợp đọc QR, nhận diện logo, kiểm tra dấu hiệu hư hỏng, giao diện vận hành PyQt6 và Digital Twin 3D. ESP32/W5500 được tích hợp để điều khiển băng tải thủ công qua Ethernet UDP.
+**A camera-triggered machine-vision station that stops parcels on a moving conveyor, reads their QR waybill and decides where each one goes.**
 
-| Thông tin | Giá trị |
-|---|---|
-| Phiên bản mã nguồn | `0.2.0` |
-| Cập nhật tài liệu | 06/10/2026 |
-| Môi trường triển khai hiện tại | Windows, Python, webcam USB |
-| Chế độ mặc định | Kiểm tra cục bộ, thử nghiệm bench; chưa cần Supabase |
-| Trạng thái dự án | Prototype phục vụ thử nghiệm và đánh giá kỹ thuật |
+![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
+![OpenCV](https://img.shields.io/badge/OpenCV-4.10-5C3EE8?logo=opencv&logoColor=white)
+![PyQt6](https://img.shields.io/badge/GUI-PyQt6-41CD52?logo=qt&logoColor=white)
+![ZXing-C++](https://img.shields.io/badge/QR-ZXing--C%2B%2B-555)
+![ESP32](https://img.shields.io/badge/Firmware-ESP32%20%2B%20W5500-E7352C?logo=espressif&logoColor=white)
+![Tests](https://img.shields.io/badge/tests-119%20passed-2ea44f)
 
-**Bắt đầu tại [Cài đặt và chạy](#3-cài-đặt-và-chạy).** Nếu đã mở được GUI, chuyển tới [Thử nghiệm Vision](#4-thử-nghiệm-vision) hoặc [Điều khiển băng tải](#5-điều-khiển-băng-tải-esp32).
+[Tiếng Việt](README.vi.md) · [How it works](#how-it-works) · [Results](#results-on-the-real-conveyor) · [Quick start](#quick-start) · [Docs](#documentation)
 
-## 1. Chức năng và phạm vi
+<img src="docs/media/arrival_detection.gif" alt="Camera view while a parcel rides in; the detector draws the parcel box and sends STOP when it is fully inside and centred" width="820">
 
-| Thành phần | Chức năng hiện có | Phạm vi hiện tại |
+<sub>Real frames from the station (2026-11-25). Left: camera view, ROI and the tracked parcel. Right: what the detector sees, the Lab difference against the empty belt. Label text is blurred for privacy.</sub>
+
+</div>
+
+---
+
+## What it does
+
+The station sits above a 100 mm wide belt in a parcel-sorting cell. For every parcel it:
+
+1. **Detects the parcel with the camera alone** while the belt runs, predicts where it will be after the stop latency and stops the belt with the parcel fully in view.
+2. **Inspects a burst of 15 frames**: picks the sharpest, finds the QR code from its finder patterns, rectifies the shipping label on the QR corners and reads the waybill.
+3. **Decides** PASS / REJECT / MANUAL_REVIEW, looks up the order to get its destination bin, releases the parcel to the robot pick point and logs the result to the database, queueing it on disk if the network is down.
+
+It is one part of a larger sorting cell (6-axis robot arm, digital twin, web dashboard): see [vision-robotic-parcel-sorting](https://github.com/nguyenhoangkhanh19082005-collab/vision-robotic-parcel-sorting).
+
+## Demo
+
+<!-- DEMO VIDEO: drag the .mp4 into this README in the GitHub web editor and paste the generated link on the line below. -->
+
+| The vision pipeline on one real parcel |
+|:--:|
+| <img src="docs/media/inspection_steps.png" alt="Four panels: burst sharpness scores, QR found with its corners, label rectified on the QR, PASS decision" width="900"> |
+| <sub>1. sharpest of 15 frames → 2. QR located by its finder patterns → 3. label warped to a 1050×1480 canvas with a 4-DOF similarity transform → 4. decision. Personal fields on the label are pixelated.</sub> |
+
+## How it works
+
+```mermaid
+flowchart LR
+    CAM["2K webcam<br/>2560×1440, 30 fps<br/>fixed exposure"] --> ARR
+    subgraph PC["Station PC (Python, PyQt6)"]
+        ARR["Arrival detector<br/>background difference in Lab"] -->|STOP| CYC["Station cycle<br/>state machine"]
+        CYC -->|burst of 15| VIS["Inspection<br/>best frame → QR → rectify"]
+        VIS --> DEC["Decision<br/>PASS / REJECT / REVIEW"]
+    end
+    CYC <-->|"UDP 8120 commands / ACK<br/>UDP 8121 events"| ESP["ESP32 + W5500<br/>BTS7960 motor driver<br/>photo sensor"]
+    DEC -->|"HTTPS upsert<br/>(disk outbox when offline)"| DB[("Supabase<br/>orders, sorting_logs")]
+    DEC -->|PASS| ROBOT["Robot pick point"]
+```
+
+### 1. Camera trigger: when to stop the belt
+
+`services/arrival.py` replaces a photo sensor at the inspection point. Each frame (ROI resized to 320 px wide):
+
+| Step | What it does | Why |
 |---|---|---|
-| Thu ảnh | Kết nối webcam, xem live, lấy chuỗi frame để kiểm tra | Độ phân giải/FPS thực phụ thuộc camera và driver |
-| Chất lượng ảnh | Đánh giá độ nét, chuyển động, vùng chói; chọn frame phù hợp | Ngưỡng cần hiệu chuẩn theo setup |
-| QR | ZXing-C++ với OpenCV fallback; lấy payload và mã vận đơn | QR phải nhìn thấy và có đủ chi tiết |
-| Định vị kiện | QR làm neo, ước lượng nhãn A6 và cạnh hộp, vẽ box kiện | Phương pháp hình học; chưa có detector AI độc lập QR |
-| Logo | SIFT, matching và RANSAC; lấy template trực tiếp từ GUI | Đối chiếu với mẫu logo đã hiệu chuẩn |
-| Hư hỏng | Kiểm tra đường bao, biến dạng và điểm tối nghi lỗ thủng | Heuristic 2D trên mặt đang quan sát |
-| HMI | Live/snapshot, kết quả, KPI, event log và trạng thái thiết bị | Kiểm tra do thao tác viên kích hoạt |
-| Digital Twin | Orbit/pan/zoom, lớp hiển thị, robot 6 trục mô phỏng | Cảnh dựng bằng phần mềm; chờ mô hình 3D thật |
-| Băng tải | PING, chạy tiến/lùi, PWM và STOP qua ESP32/W5500 | Điều khiển thủ công; chưa có encoder hoặc liên động phân loại |
-| Dữ liệu | Lưu ảnh và kết quả cục bộ; có adapter Supabase | Supabase mặc định tắt, chưa nghiệm thu |
+| Brightness gain | Ratio of current and reference gray levels; the histogram peak is the global gain | Room light changes must not look like a parcel |
+| Lab difference | `max(ΔL, 2·max(Δa, Δb)) > 25` against the empty-belt reference | Separates shading (L only) from cardboard (colour) |
+| Glare filter | Drops pixels that are dark (L < 80) **and** smooth (texture < 8); a parcel needs median L ≥ 100 or texture ≥ 30 | The glossy belt reflects the lamp as a moving band |
+| Moving-only | A blob that stays still for 1 s is ignored; still pixels are written into the reference after 4 s | The belt is running, so a real parcel always moves |
+| Stop rule | Both ends ≥ 2 % inside the ROI, and the centre, predicted 0.12 s ahead, has reached the middle line | Compensates camera + network + motor latency |
 
-OCR địa chỉ người gửi/người nhận đã được loại khỏi phạm vi. Kết quả Vision hiện chưa tự phát lệnh điều khiển motor hoặc robot.
+Speed is the median of frame-to-frame steps of the parcel ends over 8 frames. Medians make a hand leaving the parcel or a shadow harmless. If the parcel still overshoots, the cycle backs the belt up under the camera.
 
-## 2. Luồng xử lý
+### 2. Inspection
 
-```text
-Webcam → Chuỗi frame → Cổng chất lượng ảnh → Frame được chọn
-                                              │
-                           ┌──────────────────┼──────────────────┐
-                           ▼                  ▼                  ▼
-                      Đọc QR          Chuẩn hóa nhãn A6    Định vị vùng kiện
-                           │                  │                  │
-                      Mã vận đơn         So khớp logo      Kiểm tra hư hỏng
-                           └──────────────────┼──────────────────┘
-                                              ▼
-                                  PASS / REJECT / MANUAL_REVIEW
-                                              ▼
-                                   GUI + ảnh kiểm tra + nhật ký
+| Stage | Method |
+|---|---|
+| Settle | Wait 0.4 s after the stop, then grab 15 fresh frames |
+| Best frame | Score = variance of Laplacian + 0.02 · Tenengrad |
+| QR | ZXing-C++ on several variants (gray, CLAHE, unsharp, upscale, Otsu, adaptive threshold, inverted), OpenCV as fallback. The 1:1:3:1:1 finder pattern makes it rotation invariant, and Reed–Solomon corrects damaged modules |
+| Stability | The same text must decode on ≥ 50 % of the burst (crop around the first hit) |
+| Label rectification | The 4 QR corners are mapped onto their fixed position on the label template with a least-squares **similarity** transform (Umeyama: rotation, uniform scale, shift). A full homography turned 2 px of corner noise into visible skew at the far end of the label (logo found 26–34/42 frames vs 42/42) |
+| Decision | Waybill → `orders` table → destination bin. Unknown waybill or no QR → REJECT/REVIEW |
 
-Thao tác viên → Tab ESP32 → Lệnh UDP → ACK → Trạng thái lệnh trên GUI/Digital Twin
-```
+Logo verification (SIFT + RANSAC) and carton damage checks are implemented (`readers/logo_reader.py`, `services/damage.py`) but **switched off on the station since 2026-11-23**: sorting runs on the QR only. See [limitations](#limitations).
 
-Cổng chất lượng ảnh là bước kiểm tra độ nét/chuyển động/chói trước khi phân tích. Một frame đạt `READY` vẫn có thể có QR không đọc được, logo không khớp hoặc kiện lỗi.
+### 3. Talking to the hardware
 
-## 3. Cài đặt và chạy
+| Link | Physical | Frame | Reliability |
+|---|---|---|---|
+| Conveyor | Ethernet, ESP32 + W5500, static IP | Text: `FWD:40`, `STOP:0`, `PING`, `STATUS`, `AUTO:1:2200` → `ACK:...` | ACK checked against the command, 0.6 s timeout, 2 retries, peer IP check. PING every 1 s; the ESP32 stops the motor after 3 s of silence or when the cable is pulled |
+| Events | same, port 8121 | `EVT:SENSOR`, `EVT:AUTOSTOP`, `EVT:WATCHDOG_STOP` | Pushed by the ESP32, no polling |
+| Camera | USB UVC (Media Foundation) | YUY2 frames | Frame grabber thread keeps only the newest frame |
+| Database | HTTPS (Supabase REST) | JSON row per parcel | Written to a JSONL outbox first (atomic `os.replace`), retried every 10 s; `upsert` on `inspection_uuid` so retries never duplicate |
 
-### 3.1. Yêu cầu
+The GUI never blocks: camera, UDP commands, the automatic cycle and uploads run on worker threads and report back through Qt signals. Run buttons unlock only after a PING and a STOP are acknowledged, and STOP is always available.
 
-- Windows 10/11; môi trường thử hiện tại của dự án là Windows.
-- Python **3.11 hoặc 3.12** được khuyến nghị. Máy đích cần có Python trước khi cài source.
-- Webcam USB để thử Vision. Có thể mở GUI và Digital Twin khi chưa kết nối webcam.
-- Internet cho lần cài thư viện đầu tiên. Kiểm tra cục bộ sau đó không cần Supabase.
-- ESP32, W5500 và băng tải chỉ cần khi thử điều khiển phần cứng.
+## Results on the real conveyor
 
-### 3.2. Lấy source và mở PowerShell
+Measured from the recordings of 2026-11-25. Every automatic run saves its frames and decisions in `logs/runs/` (`ui/run_recorder.py`), so each number can be recomputed.
 
-Trên GitHub, chọn **Code → Download ZIP**, rồi giải nén. Nếu dùng gói bàn giao Core Source, giải nén gói đó.
+| Metric | Value |
+|---|---|
+| Parcels recorded | 38, with 570 burst images |
+| QR decoded offline on PASS burst images | **401 / 405** |
+| Settling time after the stop | 0.40 s (median) |
+| Capture + inspection (PASS, n = 19) | **2.21 s** median (2.10–2.81 s) |
+| Stop → belt running again (PASS) | 2.61 s median |
+| Camera stop → pick point (PASS) | 4.44 s median |
+| Camera trigger, replay of the last two runs with the current code | 10 / 10 parcels stopped fully inside the view |
 
-Mở thư mục chứa `README.md`, `pyproject.toml` và `src/`. Nhấp vào thanh địa chỉ File Explorer, nhập `powershell`, rồi nhấn Enter. Đây là thư mục gốc của dự án; tên thư mục có thể là `parcel-vision-system-main` hoặc `MachineVision`.
+### Robustness when the scene no longer matches the reference
 
-Kiểm tra:
+The station will be moved and the empty-belt reference will be stale. [`scripts/background_robustness.py`](scripts/background_robustness.py) replays the real arrival frames of those 10 parcels against the **old** reference with the frames altered, after 6 s of empty belt:
 
-```powershell
-python --version
-Get-Item .\pyproject.toml
-```
+| Change | Parcels stopped |
+|---|---|
+| Room 1.3× brighter, or 0.6–0.7× as bright | 10 / 10 |
+| Foreign object (bright or dark) lying in view | 10 / 10 |
+| Camera shifted 1 %, rotated 2° or 5° | 10 / 10 |
+| Camera shifted 3 % / 5 % / 10 % | 9 / 8 / 10 |
+| Light at 0.5× | 5 / 10, not flagged |
+| Light at 0.4× (lamp nearly off) | 1 / 10, lamp fault raised on half of them |
 
-Nếu không tìm thấy `pyproject.toml`, hãy mở tiếp thư mục bên trong gói đã giải nén. Nếu chưa nhận lệnh `python`, cài Python và bật tùy chọn thêm Python vào PATH, rồi mở lại PowerShell.
+A missed parcel is still caught: the pick-point sensor sees it, the belt reverses it under the camera, and if that fails too it is logged MANUAL_REVIEW and sent to the reject bin. It is never sorted to a wrong bin. The fix for large changes is one click on site: **Chụp nền trống** (capture empty background).
 
-### 3.3. Tạo môi trường riêng và cài thư viện
+## Quick start
 
-Chạy lần lượt:
-
-```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install --upgrade pip
-.\.venv\Scripts\python.exe -m pip install -e .
-```
-
-`.venv` chứa các thư viện riêng của dự án. Các lệnh dưới đây gọi trực tiếp Python trong môi trường này, nên không cần chạy `Activate.ps1` hoặc thay đổi chính sách PowerShell.
-
-### 3.4. Khởi động GUI
+Requirements: Windows 10/11, Python 3.12 (3.11 works), a UVC webcam for live use.
 
 ```powershell
+git clone https://github.com/nguyenhoangkhanh19082005-collab/parcel-vision-system.git
+cd parcel-vision-system
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt -e .
 .\.venv\Scripts\python.exe -m machine_vision.app --config .\config\default.yaml
 ```
 
-Ở những lần sử dụng sau, chỉ cần mở PowerShell tại thư mục dự án và chạy lại lệnh này.
+The GUI starts without a camera, ESP32 or database. The interface is in Vietnamese:
 
-Khi khởi động đúng, tiêu đề cửa sổ hiển thị **Machine Vision v0.2.0 · ESP32 UDP**, với ba tab:
+1. **Kết nối camera** (connect camera) → with the belt empty, **Chụp nền trống** (capture empty background).
+2. Put a parcel under the camera → **Kiểm tra tay** (manual inspection) to test the vision pipeline.
+3. Tab **Băng tải & camera**: ESP32 address `192.168.2.100` (PC on `192.168.2.x`) → PING → jog the belt.
+4. **Bắt đầu chạy tự động** (start automatic run) for the full camera-triggered cycle.
 
-| Tab | Mục đích |
-|---|---|
-| `VẬN HÀNH` | Xem camera, hiệu chuẩn và kiểm tra kiện |
-| `DIGITAL TWIN 3D` | Quan sát mô hình trạm và mô phỏng khớp robot |
-| `BĂNG TẢI / ESP32` | Kiểm tra kết nối và gửi lệnh motor thủ công |
+Database (optional): copy `.env.example` to `.env` and fill `SUPABASE_URL` and `SUPABASE_KEY`. Without it the station runs in local test mode.
 
-Camera chưa kết nối và controller chưa cấu hình là trạng thái bình thường lúc mở ứng dụng. Gói Core không chứa ảnh nền thực tế; cảnh báo `Commissioning required` về ảnh nền chưa có có thể được đóng để tiếp tục hiệu chuẩn.
-
-## 4. Thử nghiệm Vision
-
-### 4.1. Chuẩn bị camera và kiện
-
-1. Đặt webcam cố định; mặt có nhãn A6 hướng về camera.
-2. Bật ánh sáng ổn định, tránh vùng trắng chói trên QR/logo.
-3. Trong tab `VẬN HÀNH`, nhấn **KẾT NỐI CAMERA**.
-4. Giữ chế độ **BENCH 15–30 CM** khi thử kiện đứng yên trên bàn/sàn. Khoảng cách ghi trên chế độ là bối cảnh thử tạm, không bảo đảm webcam lấy nét ở mọi vị trí.
-5. Điều chỉnh khoảng cách thực tế tới bề mặt nhãn để QR và logo rõ. Giữ kiện đứng yên và đưa tay ra khỏi khung ảnh trước khi kiểm tra.
-
-Camera mặc định được yêu cầu cấp ảnh 2560×1440, 30 FPS qua DirectShow. Nếu camera không đáp ứng, cần kiểm tra cấu hình và độ phân giải thực do driver cung cấp.
-
-### 4.2. Chụp nền trống
-
-1. Lấy tất cả kiện ra khỏi khung camera.
-2. Giữ nguyên camera, nền và ánh sáng.
-3. Nhấn **CHỤP NỀN TRỐNG** rồi xác nhận.
-4. Kiểm tra chỉ báo `NỀN DAMAGE` chuyển sang `SẴN SÀNG`.
-
-Ảnh nền giúp kiểm tra hình dạng kiện bằng cách so sánh với bối cảnh trống. Chụp lại nếu thay đổi vị trí camera, nền hoặc ánh sáng.
-
-### 4.3. Hiệu chuẩn logo khi mẫu thực tế khác
-
-1. Đặt kiện có logo cần nhận diện vào khung hình.
-2. Nhấn **LẤY MẪU LOGO**.
-3. Trong cửa sổ hiệu chuẩn, nhấn **CHỤP ẢNH NHÃN**.
-4. Kéo chuột chọn sát biểu tượng và chữ logo; tránh lấy QR, mã vận đơn hoặc vùng nền quá lớn.
-5. Nhấn **LƯU TEMPLATE**. Nếu mẫu bị từ chối, kiểm tra độ nét, kích thước và chi tiết của vùng chọn rồi chụp lại.
-
-Template được lưu tại `assets/logo/spx_template.png`; vùng tìm kiếm được lưu tại `config/calibration/logo_calibration.json`. Mẫu mới được nạp vào detector và dùng lại ở lần mở sau.
-
-### 4.4. Kiểm tra một kiện
-
-1. Đặt kiện vào vùng quan sát, để QR và mặt cần kiểm tra nhìn thấy.
-2. Đợi vật đứng yên và chỉ báo chất lượng đạt `READY`.
-3. Nhấn **KIỂM TRA KIỆN**.
-4. Xem riêng các trường **QR PAYLOAD**, **MÃ VẬN ĐƠN**, **LOGO**, **TÌNH TRẠNG KIỆN** và lý do quyết định.
-5. GUI chuyển sang **ẢNH KIỂM TRA** để giữ ảnh đã xử lý. Nhấn **LIVE** để trở lại camera.
-
-Box kiện dựa vào QR và cạnh ảnh. Bộ chọn frame vẫn dùng vùng `label.roi` trong cấu hình; nếu kiện lệch nhiều khỏi vùng này, cần điều chỉnh ROI hoặc setup camera.
-
-### 4.5. Đọc kết quả
-
-| Hiển thị trong chế độ local | Ý nghĩa |
-|---|---|
-| `LOCAL PASS` | Các điều kiện QR, logo và damage theo cấu hình đã đạt; đã bỏ qua tra cứu database |
-| `LOCAL FAIL` | Có điều kiện kiểm tra không đạt hoặc phát hiện dấu hiệu hư hỏng |
-| `LOCAL REVIEW` | Chưa đủ dữ liệu/hiệu chuẩn để kết luận; cần người kiểm tra |
-| `QUALITY HOLD` | Chưa có frame đạt cổng chất lượng; chưa hoàn tất inspection |
-
-`SCAN SUCCESS` là tỷ lệ inspection đọc được QR trong phiên, không phải tỷ lệ kiện đạt. Kết quả local chưa xác nhận vận đơn tồn tại trên Supabase và chưa kích hoạt cơ cấu phân loại.
-
-Nên thử ít nhất một kiện bình thường, một mẫu logo sai/không khớp và một kiện có lỗi nhìn thấy; đối chiếu ảnh kiểm tra với kết quả thực tế.
-
-## 5. Điều khiển băng tải ESP32
-
-### 5.1. Kết nối mạng
-
-Firmware và sơ đồ của nhóm nằm tại:
-
-- [Firmware ESP32](firmware/sketch_sep19a.ino).
-- [Schematic](hardware/esp32_conveyor_schematic.png).
-- [Giao thức, chân kết nối và giới hạn phần cứng](docs/esp32_contract.md).
-
-Firmware gốc dùng Arduino-ESP32 core 3.x và thư viện Ethernet. Cấu hình mạng mặc định:
-
-| Thiết bị/tham số | Giá trị |
-|---|---|
-| ESP32/W5500 | `192.168.2.100` |
-| Laptop, ví dụ cấu hình cùng subnet | `192.168.2.10` |
-| Subnet mask | `255.255.255.0` |
-| UDP port | `8120` |
-| PWM | 1–255 trên GUI; giá trị đặt, chưa phải tốc độ đo |
-
-Kết nối laptop với W5500 qua Ethernet và cấu hình IPv4 của card Ethernet cùng subnet. Với mạng LAN đã có thiết bị khác, chọn địa chỉ chưa bị sử dụng và giữ đồng nhất với firmware.
-
-### 5.2. Trình tự thử
-
-1. Mở tab **BĂNG TẢI / ESP32**; nhập IP và port đúng với firmware.
-2. Nhấn **PING**. `PONG` xác nhận ESP32 trả lời qua UDP.
-3. Nhấn **DỪNG** và đợi ACK STOP. GUI cần xác nhận này trước khi cho chạy.
-4. Chọn PWM phù hợp với motor, tải và điều kiện thử; nhấn **CHẠY TIẾN** hoặc **CHẠY LÙI**.
-5. Để thay đổi PWM, đổi slider rồi nhấn lại nút chạy cùng chiều. Slider không tự gửi lệnh.
-6. Để đảo chiều, nhấn **DỪNG**, đợi ACK và quan sát motor đã dừng, rồi mới chạy chiều còn lại.
-7. Kết thúc thử bằng **DỪNG**, kiểm tra motor tại chỗ.
-
-GUI cập nhật trạng thái lệnh sau ACK hợp lệ. Khi timeout, trạng thái là `UNKNOWN`; khi đóng ứng dụng đã gửi lệnh chạy, GUI thử gửi STOP.
-
-**Giới hạn cần biết trước khi thử motor:** firmware gốc chưa có watchdog tự dừng khi mất mạng/GUI treo. STOP qua UDP không thay thế E-stop hoặc công tắc ngắt nguồn motor. Cần giám sát trực tiếp và có phương tiện ngắt nguồn động lực khi thử. PONG/ACK chưa chứng minh tốc độ cơ học thực.
-
-## 6. Digital Twin
-
-Trong tab **DIGITAL TWIN 3D**:
-
-- Kéo chuột trái để xoay góc nhìn; kéo chuột phải để pan.
-- Dùng con lăn để zoom; double-click để reset.
-- Chọn preset `ISOMETRIC`, `TOP`, `FRONT` hoặc `ROBOT`.
-- Bật/tắt các lớp trong Scene Explorer.
-- Dùng slider J1–J6 để thay góc khớp robot **mô phỏng**.
-
-Băng tải trên Twin hiển thị lệnh gần nhất được ESP32 xác nhận. Chuyển động robot chưa nối phần cứng. Khi nhóm có mô hình GLB/CAD thực, làm theo [3D asset handoff](docs/3d_asset_handoff.md); manifest hiện tại chưa tự thay cảnh phần mềm bằng mesh thật.
-
-## 7. Cấu hình và dữ liệu
-
-Cấu hình chính nằm tại [config/default.yaml](config/default.yaml). Các nhóm thường cần điều chỉnh:
-
-| Nhóm cấu hình | Mục đích |
-|---|---|
-| `camera` | Camera index, backend, kích thước ảnh, FPS và thuộc tính camera |
-| `acquisition` | Ngưỡng nét/chuyển động/chói và profile bench |
-| `label`, `package_detection` | ROI nhãn, phối cảnh và định vị kiện |
-| `logo` | Template và ngưỡng matching |
-| `damage` | Ảnh nền và ngưỡng dấu hiệu hư hỏng |
-| `classification` | Điều kiện quyết định và local test |
-| `controller` | IP ESP32, UDP port, PWM mặc định |
-| `audit` | Lưu ảnh và kết quả |
-| `supabase` | Adapter database tùy chọn, hiện tắt |
-
-Mặc định `classification.local_test_mode: true` và `supabase.enabled: false`. Khi tích hợp database, cần cài extra `database`, cấu hình biến môi trường và xác nhận schema/quyền truy cập trước khi chuyển chế độ.
-
-Mỗi inspection hoàn tất được lưu trong `captures/<ngày>/<inspection-id>/`, gồm `result.json`, ảnh hiện trường, ảnh nhãn và ảnh debug theo cấu hình. Metadata dùng thời gian UTC; thời gian trên GUI theo đồng hồ máy vận hành.
-
-**Gói Private Calibration** chứa ảnh nền và bản hiệu chuẩn hiện trường; tên “private” chỉ nhắc chia sẻ nội bộ, không biểu thị ZIP có mật khẩu. Giải nén vào cùng thư mục dự án để tái lập setup cũ. Khi camera/đèn thay đổi, chụp nền mới phù hợp với setup hiện tại.
-
-Không commit `.env`, khóa truy cập hoặc ảnh nhãn có thông tin cá nhân. `.env.example` chỉ chứa giá trị mẫu. `.gitignore` loại môi trường Python, cache, dữ liệu ảnh và build khỏi luồng Git thông thường.
-
-## 8. Xử lý sự cố
-
-| Triệu chứng | Cách kiểm tra |
-|---|---|
-| `No module named machine_vision` | Mở đúng thư mục chứa `pyproject.toml`, chạy lại lệnh cài `-e .` bằng Python trong `.venv` |
-| Không mở được webcam | Đóng ứng dụng khác đang dùng camera; kiểm tra quyền camera Windows và `camera.index`; thử backend `msmf` nếu `dshow` không phù hợp |
-| `Commissioning required` hoặc thiếu ảnh nền | Kiểm tra đường dẫn thông báo; chụp nền trống cho profile đang dùng |
-| `QUALITY HOLD` | Giữ kiện đứng yên, bỏ tay khỏi ảnh, cải thiện nét/ánh sáng, giảm chói; hiệu chuẩn ngưỡng thay vì chỉ hạ ngưỡng để cho qua |
-| QR không đọc được | Kiểm tra nét, kích thước QR trong ảnh, góc nghiêng, che khuất và phản chiếu |
-| Logo `KHÔNG KHỚP` | Tạo template đúng logo hiện tại; kiểm tra vùng chọn và ảnh nhãn sau phối cảnh |
-| Damage `KHÔNG TÌM THẤY KIỆN` hoặc review | Kiểm tra QR/box mục tiêu và ảnh nền; đảm bảo vùng cần đánh giá nhìn thấy rõ |
-| ESP32 `timed out` hoặc controller `FAULT` | Kiểm tra nguồn/W5500, cáp Ethernet, IP/subnet/port, log Serial và firewall cho ứng dụng/UDP phù hợp |
-| Nhấn chạy bị khóa sau PING | Nhấn DỪNG và đợi ACK STOP; PONG chưa cung cấp trạng thái motor |
-| GUI không có tab ESP32 mới | Kiểm tra đang chạy source 0.2.0; các EXE ngày 29/09/2026 chưa chứa phần tích hợp này |
-
-Nếu lỗi chưa rõ, ghi lại bước tái hiện, thông báo lỗi, cấu hình camera và ảnh kiểm tra tương ứng để nhóm đối chiếu.
-
-## 9. Kiểm thử và phát triển
-
-Cài thư viện kiểm thử rồi chạy:
+Without hardware:
 
 ```powershell
-.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
-.\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider --basetemp=build\pytest-temp
+.\.venv\Scripts\python.exe -m pytest -q          # 119 tests, includes a simulated ESP32 over UDP
+.\.venv\Scripts\python.exe scripts\replay_station_runs.py logs\runs\<run>   # replay your own recordings
 ```
 
-Mốc kiểm tra ngày **05/10/2026**: **47 tests passed**, gồm thuật toán xử lý ảnh, quy tắc phân loại và giao tiếp UDP/worker GUI với ESP32 giả lập. Kết quả này không thay thế kiểm thử camera, motor hoặc độ chính xác trên băng tải thật.
+Firmware: open [`firmware/conveyor_sensor/conveyor_sensor.ino`](firmware/conveyor_sensor/conveyor_sensor.ino) in Arduino IDE (ESP32 board package, `Ethernet` library for the W5500). Flashing steps: [`NAP_FIRMWARE.md`](firmware/conveyor_sensor/NAP_FIRMWARE.md).
 
-Để build EXE từ source hiện tại:
+## Hardware
 
-```powershell
-.\.venv\Scripts\python.exe -m pip install -e ".[build]"
-.\.venv\Scripts\python.exe scripts\build_windows_exe.py
-```
+| Part | Used |
+|---|---|
+| Camera | Stafor 2K webcam, 2560×1440, fixed focus, exposure locked at −7 (≈ 1/128 s); auto exposure decoded the QR on only 33–50 % of frames vs 93–100 % locked |
+| Light | LED livestream lamp beside the camera; the glare it leaves on the belt is filtered in software |
+| Conveyor controller | ESP32 DevKit V1 + W5500 Ethernet, BTS7960 H-bridge (5 kHz PWM), E18-D80NK photo sensor on GPIO13 (15 ms debounce) |
+| Belt | 400 × 100 mm; parcels up to 150 mm high, 140 mm wide |
+| Label | A7 shipping label with a QR waybill code |
 
-File build nằm tại `build/windows/dist/MachineVision.exe`. Xem [hướng dẫn Windows EXE](docs/windows_exe.md) để triển khai. Gói Core Source hiện không kèm EXE cập nhật.
+Wiring: [`hardware/esp32_conveyor_schematic.png`](hardware/esp32_conveyor_schematic.png).
 
-## 10. Cấu trúc repository
+## Repository layout
 
 ```text
-parcel-vision-system/
-├── src/machine_vision/   # Vision pipeline, camera, GUI, Twin, controller UDP
-├── config/              # Cấu hình và tham số hiệu chuẩn
-├── assets/              # Logo template và Digital Twin manifest
-├── firmware/            # Firmware ESP32 của nhóm
-├── hardware/            # Sơ đồ kết nối
-├── tests/               # Kiểm thử tự động
-├── scripts/             # Capture, hiệu chuẩn, đánh giá và build
-├── docs/                # Tài liệu thiết kế/tích hợp
-├── README.md            # Hướng dẫn bắt đầu và vận hành thử
-├── RESOURCES.md         # Lý thuyết, thuật toán và hồ sơ công việc
-└── pyproject.toml       # Dependencies và cấu hình package
+src/machine_vision/
+  services/arrival.py        camera trigger (background difference, tracking, stop rule)
+  services/station_cycle.py  automatic cycle: run, stop, inspect, release, back-up
+  services/pipeline.py       inspection: best frame, QR, rectification, decision
+  readers/qr_reader.py       ZXing-C++ with image variants, OpenCV fallback
+  imaging/perspective.py     QR-anchored similarity / homography rectification
+  controllers/conveyor_udp.py  UDP client: ACK, retries, events
+  controllers/fake_esp32.py    software ESP32 for tests
+  repositories/              Supabase order lookup and sorting_logs outbox
+  ui/                        PyQt6 main window, worker threads, run recorder, digital twin
+config/default.yaml          every threshold, with the measurement behind it in comments
+firmware/conveyor_sensor/    ESP32 conveyor firmware (UDP, watchdog, AUTO stop)
+scripts/                     replay, rehearsal, calibration, README media, robustness test
+tests/                       pytest suite
+docs/                        design notes and the Vietnamese operator guide
 ```
 
-`.venv/`, `captures/`, `build/` và `exports/` có thể được tạo khi cài đặt/chạy; chúng không thuộc source cần upload.
+## Documentation
 
-## 11. Tài liệu kỹ thuật
-
-| Tài liệu | Nội dung |
+| Document | Content |
 |---|---|
-| [RESOURCES.md](RESOURCES.md) | Các phương pháp, thuật toán, tài liệu tham khảo và hiện trạng công việc |
-| [Kiến trúc hệ thống](docs/architecture.md) | Thành phần và luồng dữ liệu |
-| [Giao thức ESP32](docs/esp32_contract.md) | UDP, ACK, chân kết nối và các giới hạn phần cứng |
-| [Hiệu chuẩn damage](docs/damage_commissioning.md) | Chuẩn bị ảnh nền và đánh giá kiện lỗi |
-| [HMI và Digital Twin](docs/hmi_digital_twin.md) | Thiết kế giao diện và mô hình trạng thái |
-| [Bàn giao mô hình 3D](docs/3d_asset_handoff.md) | Quy cách asset và hướng tích hợp mô hình thật |
+| [docs/station_auto_cycle.md](docs/station_auto_cycle.md) | Automatic cycle, field faults and how each was fixed |
+| [docs/esp32_contract.md](docs/esp32_contract.md) | UDP protocol between PC and ESP32 |
+| [docs/architecture.md](docs/architecture.md) | Software architecture |
+| [docs/vision_redesign.md](docs/vision_redesign.md) | Why the pipeline looks like it does |
+| [docs/vi/HUONG_DAN_VAN_HANH.md](docs/vi/HUONG_DAN_VAN_HANH.md) | Operator guide (Vietnamese) |
+| [docs/vi/Giai_thich_nguyen_ly_Vision.pdf](docs/vi/Giai_thich_nguyen_ly_Vision.pdf) | Vision explained from zero, with figures and Q&A (Vietnamese) |
+| [logs/CHANGELOG.md](logs/CHANGELOG.md) | Day-by-day engineering log |
 
-## 12. Điều kiện trước khi triển khai trên hệ thống thật
+## Limitations
 
-Độ tin cậy hiện còn phụ thuộc QR nhìn thấy, hình dạng hộp, nền và ánh sáng. Vết in đen hoặc bóng đổ có thể giống lỗ thủng; lỗi trên mặt khuất có thể không được phát hiện. Chưa có số liệu nghiệm thu đủ để công bố accuracy/precision/recall cho toàn bộ hệ thống.
+- Logo and damage inspection are implemented but disabled on the station since 2026-11-23. Their earlier results came from offline samples, not from conveyor runs.
+- Stopping is open-loop in time: no belt encoder. The camera trigger compensates with a measured latency and backs up on overshoot.
+- The camera trigger needs an empty-belt reference taken on site. Strong lighting changes (≤ 0.5× brightness) can miss parcels without raising a fault.
+- Exposure is fixed: a much brighter room can wash out the label until the exposure is re-measured.
 
-Các bước tiếp theo gồm cố định camera và đèn, đánh giá trên tập ảnh gán nhãn, hiệu chuẩn các ngưỡng, bổ sung watchdog/liên động motor, tích hợp tín hiệu sensor và robot, rồi xác minh mô hình 3D và database. Các yêu cầu này cần được kiểm thử trước khi chuyển từ kiểm tra thủ công sang phân loại tự động.
+## Roadmap
+
+- Belt encoder for position-based stopping.
+- Automatic exposure calibration against the label white.
+- Re-enable damage detection with conveyor-recorded training data.
+- Small anonymised sample run in the repository so the replay tools work out of the box.
+
+## Author
+
+Nguyen Hoang Khanh, vision and conveyor subsystem of the parcel-sorting cell project (2026).

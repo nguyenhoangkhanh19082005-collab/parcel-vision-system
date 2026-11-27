@@ -8,6 +8,7 @@ import numpy as np
 
 from machine_vision.imaging.enhancement import crop_fraction
 from machine_vision.models import DamageAssessment, PackageDetection
+from machine_vision.services.label_integrity import LabelIntegrity, assess_label_integrity
 
 
 class DamageDetector(Protocol):
@@ -23,7 +24,7 @@ class DamageDetector(Protocol):
 
 
 class PackageDamageDetector:
-    """Background-difference shape inspection for dents, deformation and edge tears."""
+    """Parcel damage: background-free label tear check + background-difference outline/holes."""
 
     def __init__(
         self, settings: dict, project_root: Path, writable_root: Path | None = None
@@ -64,17 +65,26 @@ class PackageDamageDetector:
         return self.reference is not None
 
     def save_bench_reference(self, frame: np.ndarray) -> Path:
-        self.bench_reference_path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self.bench_reference_path.with_name(
-            self.bench_reference_path.stem + ".tmp" + self.bench_reference_path.suffix
-        )
+        """Save the empty-scene reference of the ACTIVE mode (bench or conveyor).
+
+        Conveyor mode (2026-11-23): the camera trigger compares every frame with this
+        image, so it must be re-captured whenever the camera, lamp or belt moved.
+        """
+        conveyor = not self._bench_mode and bool(self.settings.get("background_path"))
+        target = self.reference_path if conveyor else self.bench_reference_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temporary = target.with_name(target.stem + ".tmp" + target.suffix)
         if not cv2.imwrite(str(temporary), frame):
-            raise RuntimeError(f"Unable to save bench background: {self.bench_reference_path}")
-        temporary.replace(self.bench_reference_path)
-        self.bench_reference = frame.copy()
-        if self._bench_mode:
-            self.reference = self.bench_reference
-        return self.bench_reference_path
+            raise RuntimeError(f"Unable to save background: {target}")
+        temporary.replace(target)
+        if conveyor:
+            self.production_reference = frame.copy()
+            self.reference = self.production_reference
+        else:
+            self.bench_reference = frame.copy()
+            if self._bench_mode:
+                self.reference = self.bench_reference
+        return target
 
     @staticmethod
     def _clip_box(
@@ -87,218 +97,260 @@ class PackageDamageDetector:
             return None
         return x0, y0, x1 - x0, y1 - y0
 
-    def _surface_holes(
+    def _segment_parcel(
         self,
-        image: np.ndarray,
-        label_box: tuple[int, int, int, int] | None,
-    ) -> tuple[list[np.ndarray], np.ndarray, dict[str, float]]:
-        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-        valid = np.full(gray.shape, 255, dtype=np.uint8)
-        if label_box is not None:
-            x, y, width, height = label_box
-            padding = int(self.settings.get("label_mask_padding_px", 10))
-            cv2.rectangle(
-                valid,
-                (max(0, x - padding), max(0, y - padding)),
-                (
-                    min(gray.shape[1] - 1, x + width + padding),
-                    min(gray.shape[0] - 1, y + height + padding),
-                ),
-                0,
-                cv2.FILLED,
-            )
-        samples = gray[valid > 0]
-        if samples.size == 0:
-            return [], np.zeros_like(gray), {"surface_dark_threshold": 0.0}
-        median = float(np.median(samples))
-        dark_threshold = float(
-            np.clip(
-                median - float(self.settings.get("surface_hole_contrast", 45)),
-                float(self.settings.get("surface_hole_min_threshold", 35)),
-                float(self.settings.get("surface_hole_max_threshold", 115)),
-            )
-        )
-        mask = np.uint8((gray < dark_threshold) & (valid > 0)) * 255
-        mask = cv2.morphologyEx(
-            mask,
-            cv2.MORPH_OPEN,
-            cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)),
-        )
-        mask = cv2.morphologyEx(
-            mask,
-            cv2.MORPH_CLOSE,
-            cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)),
-        )
-        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        image_area = float(mask.size)
-        minimum = float(self.settings.get("surface_hole_min_area_ratio", 0.00020)) * image_area
-        maximum = float(self.settings.get("surface_hole_max_area_ratio", 0.020)) * image_area
-        maximum_aspect = float(self.settings.get("surface_hole_max_aspect", 3.2))
-        minimum_fill = float(self.settings.get("surface_hole_min_fill", 0.30))
-        selected: list[np.ndarray] = []
-        for contour in contours:
-            area = float(cv2.contourArea(contour))
-            x, y, width, height = cv2.boundingRect(contour)
-            aspect = max(width / max(height, 1), height / max(width, 1))
-            fill = area / max(1.0, float(width * height))
-            if minimum <= area <= maximum and aspect <= maximum_aspect and fill >= minimum_fill:
-                selected.append(contour)
-        largest = max((cv2.contourArea(item) for item in selected), default=0.0)
-        return selected, mask, {
-            "surface_dark_threshold": dark_threshold,
-            "surface_holes": float(len(selected)),
-            "surface_hole_area_ratio": float(largest / image_area),
-        }
+        frame: np.ndarray,
+        seed: tuple[int, int],
+        scale: float | None,
+        known: np.ndarray | None = None,
+    ) -> dict:
+        """Parcel = background-difference component containing the QR (not the largest blob).
 
-    def _target_shape_metrics(
-        self, image: np.ndarray, reference: np.ndarray | None
-    ) -> tuple[dict[str, float], tuple[str, ...], np.ndarray]:
-        if reference is None:
-            return {}, (), np.zeros(image.shape[:2], dtype=np.uint8)
-        if reference.shape[:2] != image.shape[:2]:
-            reference = cv2.resize(reference, (image.shape[1], image.shape[0]))
-        blur_size = int(self.settings.get("blur_kernel", 9))
-        blur_size = blur_size if blur_size % 2 else blur_size + 1
-        current = cv2.GaussianBlur(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY), (blur_size, blur_size), 0)
-        baseline = cv2.GaussianBlur(
-            cv2.cvtColor(reference, cv2.COLOR_BGR2GRAY), (blur_size, blur_size), 0
-        )
-        difference = cv2.absdiff(current, baseline)
-        mask = cv2.threshold(
-            difference, int(self.settings.get("difference_threshold", 25)), 255, cv2.THRESH_BINARY
-        )[1]
-        kernel_size = int(self.settings.get("morphology_kernel", 11))
-        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (kernel_size, kernel_size))
-        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
+        Returns ``valid=False`` with a reason when the empty-scene reference no longer
+        matches the scene (camera moved, fixtures changed): then the component floods
+        the frame and any outline/hole verdict would be noise.
+        """
+        if self.reference is None:
+            return {"valid": False, "code": "NO_REFERENCE", "reason": "chưa có ảnh nền trống"}
+        reference = self.reference
+        if reference.shape[:2] != frame.shape[:2]:
+            reference = cv2.resize(reference, (frame.shape[1], frame.shape[0]))
+        blur = int(self.settings.get("blur_kernel", 9)) | 1
+        current = cv2.cvtColor(cv2.GaussianBlur(frame, (blur, blur), 0), cv2.COLOR_BGR2LAB)
+        baseline = cv2.cvtColor(cv2.GaussianBlur(reference, (blur, blur), 0), cv2.COLOR_BGR2LAB)
+        delta = cv2.absdiff(current, baseline).astype(np.float32)
+        # Lightness plus chroma: a white label on a grey board differs mostly in L,
+        # brown cardboard on a green belt mostly in a/b.
+        difference = np.maximum(delta[:, :, 0], 2.0 * np.maximum(delta[:, :, 1], delta[:, :, 2]))
+        changed = np.uint8(difference > float(self.settings.get("difference_threshold", 25))) * 255
+        size = int(self.settings.get("morphology_kernel", 11))
+        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (size, size))
+        mask = cv2.morphologyEx(changed, cv2.MORPH_OPEN, kernel)
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel, iterations=2)
-        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        if not contours:
-            return {}, (), mask
+        if known is not None:
+            # Label paper is part of the parcel even where it matches the reference
+            # (white label over the white belt rails left slits in the outline).
+            mask = cv2.bitwise_or(mask, known)
+        count, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
+        if count < 2:
+            return {"valid": False, "code": "NO_PARCEL", "reason": "không tách được kiện khỏi nền"}
+        x, y = seed
+        component = int(labels[min(max(y, 0), mask.shape[0] - 1), min(max(x, 0), mask.shape[1] - 1)])
+        if component == 0:
+            # Seed on an unchanged pixel (e.g. QR printed on a label matching the
+            # background): take the component closest to it.
+            centres = [
+                (np.hypot(*(np.array([sx + sw / 2, sy + sh / 2]) - np.array(seed))), index)
+                for index, (sx, sy, sw, sh, _area) in enumerate(stats[1:], start=1)
+            ]
+            component = min(centres)[1]
+        parcel = np.uint8(labels == component) * 255
+        if scale:
+            # Cut thin tails (moving-belt glare, cables) still touching the parcel.
+            cut = int(float(self.settings.get("parcel_open_qr", 0.15)) * scale) | 1
+            opened = cv2.morphologyEx(parcel, cv2.MORPH_OPEN, np.ones((cut, cut), np.uint8))
+            count_open, labels_open = cv2.connectedComponents(opened)
+            if count_open > 1:
+                seeds = labels_open[parcel > 0]
+                seeds = seeds[seeds > 0]
+                if seeds.size:
+                    parcel = np.uint8(labels_open == np.bincount(seeds).argmax()) * 255
+        contours, _ = cv2.findContours(parcel, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
         contour = max(contours, key=cv2.contourArea)
-        area = float(cv2.contourArea(contour))
-        if area < float(self.settings.get("target_shape_min_area_ratio", 0.25)) * mask.size:
-            return {}, (), mask
-        rotated = cv2.minAreaRect(contour)
-        rect_area = max(1.0, float(rotated[1][0] * rotated[1][1]))
-        hull_area = max(1.0, float(cv2.contourArea(cv2.convexHull(contour))))
-        perimeter = max(1.0, float(cv2.arcLength(contour, True)))
-        vertices = len(
-            cv2.approxPolyDP(
-                contour,
-                float(self.settings.get("approx_epsilon_ratio", 0.025)) * perimeter,
-                True,
-            )
+        area_ratio = float(cv2.contourArea(contour)) / parcel.size
+        px, py, pw, ph = cv2.boundingRect(contour)
+        margin = int(self.settings.get("border_margin_px", 10))
+        borders = sum(
+            (px <= margin, py <= margin,
+             px + pw >= frame.shape[1] - margin, py + ph >= frame.shape[0] - margin)
         )
-        rectangularity = area / rect_area
-        solidity = area / hull_area
+        reach = scale if scale else 0.1 * np.sqrt(max(1.0, cv2.contourArea(contour)))
+        # Pixels farther than ``reach`` from the parcel (distance transform: a
+        # 250 px elliptic dilation took ~2 s on a 2K frame).
+        outside = cv2.distanceTransform(cv2.bitwise_not(parcel), cv2.DIST_L2, 3) > reach / 2
+        background_change = float(np.count_nonzero(changed[outside])) / max(1, np.count_nonzero(outside))
+        result = {
+            "valid": True, "mask": parcel, "contour": contour, "changed": changed,
+            "difference": difference, "metrics": {
+                "parcel_area_ratio": area_ratio,
+                "parcel_border_contacts": float(borders),
+                "background_change_ratio": background_change,
+            },
+        }
+        if background_change > float(self.settings.get("max_background_change", 0.05)) or (
+            area_ratio > float(self.settings.get("max_parcel_area_ratio", 0.70))
+        ):
+            result.update(valid=False, code="BACKGROUND_MISMATCH", reason=(
+                f"ảnh nền không còn khớp cảnh ({background_change:.0%} vùng nền thay đổi, "
+                f"kiện chiếm {area_ratio:.0%} khung) — chụp lại nền trống"
+            ))
+        elif borders >= 1 and self.settings.get("require_full_contour", True):
+            result.update(valid=False, code="TOUCHES_BORDER", reason="kiện chạm mép ảnh, không thấy đủ viền")
+        return result
+
+    def _parcel_defects(
+        self, frame: np.ndarray, parcel: dict, label: LabelIntegrity | None, scale: float
+    ) -> tuple[list[str], dict[str, float], list[np.ndarray]]:
+        contour = parcel["contour"]
+        area = max(1.0, float(cv2.contourArea(contour)))
+        width, height = cv2.minAreaRect(contour)[1]
+        rectangularity = area / max(1.0, float(width * height))
+        depth = 0.0
+        hull = cv2.convexHull(contour, returnPoints=False)
+        if hull is not None and len(hull) > 3:
+            defects = cv2.convexityDefects(contour, hull)
+            # OpenCV 4.x returns (N, 1, 4), 5.x returns (N, 4).
+            defects = None if defects is None else defects.reshape(-1, 1, 4)
+            if defects is not None:
+                depth = float(defects[:, 0, 3].max()) / 256.0
         types: list[str] = []
         if rectangularity < float(self.settings.get("min_rectangularity", 0.82)):
             types.append("deformation")
-        if solidity < float(self.settings.get("min_solidity", 0.94)):
+        if depth / scale > float(self.settings.get("parcel_max_notch_qr", 0.40)):
             types.append("dent_or_edge_tear")
-        if vertices > int(self.settings.get("max_vertices", 8)):
-            types.append("irregular_outline")
-        return {
-            "area_ratio": float(area / mask.size),
-            "rectangularity": float(rectangularity),
-            "solidity": float(solidity),
-            "vertices": float(vertices),
-        }, tuple(types), mask
+
+        # Holes: only strictly inside the parcel, away from its edge and the label.
+        # Search the *filled* outline: a hole that matches the reference behind it
+        # (dark puncture over the dark belt head) is missing from the change mask
+        # itself, so the raw mask would hide exactly the hole being looked for.
+        filled = np.zeros_like(parcel["mask"])
+        cv2.drawContours(filled, [contour], -1, 255, cv2.FILLED)
+        interior = cv2.erode(
+            filled,
+            cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (int(0.12 * scale) | 1,) * 2),
+        )
+        if label is not None and label.mask is not None:
+            interior[cv2.dilate(label.mask, np.ones((int(0.06 * scale) | 1,) * 2, np.uint8)) > 0] = 0
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        surface = gray[interior > 0]
+        holes: list[np.ndarray] = []
+        if surface.size:
+            dark = float(np.median(surface)) - float(self.settings.get("surface_hole_contrast", 45))
+            # A hole is darker than the parcel surface, or shows the empty background.
+            candidate = ((gray < dark) | (parcel["changed"] == 0)) & (interior > 0)
+            candidate = cv2.morphologyEx(
+                np.uint8(candidate) * 255, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)
+            )
+            minimum = (float(self.settings.get("hole_min_diameter_qr", 0.10)) * scale) ** 2
+            maximum_aspect = float(self.settings.get("surface_hole_max_aspect", 3.2))
+            for blob in cv2.findContours(candidate, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
+                _bx, _by, bw, bh = cv2.boundingRect(blob)
+                blob_area = float(cv2.contourArea(blob))
+                if (
+                    blob_area >= minimum
+                    and max(bw / max(bh, 1), bh / max(bw, 1)) <= maximum_aspect
+                    and blob_area / max(1.0, float(bw * bh)) >= 0.30
+                ):
+                    holes.append(blob)
+        if holes:
+            types.append("hole_or_puncture")
+        metrics = {
+            "parcel_rectangularity": rectangularity,
+            "parcel_notch_qr": depth / scale,
+            "surface_holes": float(len(holes)),
+        }
+        return types, metrics, holes
 
     def _inspect_target(
         self, frame: np.ndarray, package: PackageDetection
     ) -> tuple[DamageAssessment, dict[str, np.ndarray]]:
-        clipped = self._clip_box(package.bbox, frame.shape)
-        if clipped is None:
-            return (
-                DamageAssessment(True, None, reason="Detected package box is outside the image"),
-                {"damage_roi": frame},
-            )
-        x, y, width, height = clipped
-        image = frame[y : y + height, x : x + width]
-        lx, ly, lw, lh = package.label_bbox
-        label_local = (lx - x, ly - y, lw, lh)
-        holes, hole_mask, hole_metrics = self._surface_holes(image, label_local)
-
-        reference_crop = None
-        if self.reference is not None:
-            reference = self.reference
-            if reference.shape[:2] != frame.shape[:2]:
-                reference = cv2.resize(reference, (frame.shape[1], frame.shape[0]))
-            reference_crop = reference[y : y + height, x : x + width]
-        shape_metrics, shape_types, shape_mask = self._target_shape_metrics(
-            image, reference_crop
+        label = (
+            assess_label_integrity(frame, package.qr_corners, self.settings)
+            if package.qr_corners is not None
+            else None
         )
-        damage_types = list(shape_types)
-        if holes:
-            damage_types.append("hole_or_puncture")
-        damage_types = list(dict.fromkeys(damage_types))
-
-        overlay = frame.copy()
-        parcel_color = (0, 0, 255) if damage_types else (55, 220, 125)
-        cv2.rectangle(overlay, (x, y), (x + width, y + height), parcel_color, 4)
-        cv2.rectangle(overlay, (lx, ly), (lx + lw, ly + lh), (255, 170, 45), 2)
-        cv2.putText(
-            overlay,
-            f"KIEN HANG {package.confidence * 100:.0f}%",
-            (x + 8, max(30, y - 12)),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.70,
-            parcel_color,
-            2,
-            cv2.LINE_AA,
-        )
-        for contour in holes:
-            translated = contour + np.array([[[x, y]]], dtype=np.int32)
-            cv2.drawContours(overlay, [translated], -1, (0, 0, 255), 4)
-            hx, hy, hw, hh = cv2.boundingRect(translated)
-            cv2.rectangle(overlay, (hx, hy), (hx + hw, hy + hh), (0, 0, 255), 3)
-            cv2.putText(
-                overlay,
-                "THUNG LO",
-                (max(x, hx - 2), max(y + 25, hy - 8)),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.62,
-                (0, 0, 255),
-                2,
-                cv2.LINE_AA,
+        scale = label.metrics.get("label_qr_side_px") if label is not None else None
+        if package.qr_corners is not None:
+            cx, cy = np.asarray(package.qr_corners, dtype=np.float32).reshape(-1, 2).mean(axis=0)
+        else:
+            lx, ly, lw, lh = package.label_bbox
+            cx, cy = lx + lw / 2, ly + lh / 2
+        if self.settings.get("check_parcel_surface", True):
+            parcel = self._segment_parcel(
+                frame, (int(cx), int(cy)), scale, label.mask if label is not None else None
             )
+        else:
+            # 2026-11-23: station checks only the QR and the label (tear); carton
+            # dents/holes are out of scope, so no empty-belt reference is needed here.
+            parcel = {"valid": False, "code": "DISABLED", "reason": "không kiểm tra bề mặt thùng"}
+        if scale is None and parcel.get("contour") is not None:
+            # No QR geometry: use a fifth of the parcel size as the length unit.
+            scale = 0.2 * np.sqrt(max(1.0, float(cv2.contourArea(parcel["contour"]))))
+        scale = float(scale or 100.0)
 
-        metrics = {**shape_metrics, **hole_metrics, "package_confidence": package.confidence}
-        shape_ready = bool(shape_metrics)
+        damage_types: list[str] = []
+        notes: list[str] = []
+        metrics: dict[str, float] = dict(parcel.get("metrics", {}))
+        holes: list[np.ndarray] = []
+        if label is not None:
+            metrics.update(label.metrics)
+            if label.ok is False:
+                damage_types.append("label_tear")
+            notes.append(label.reason)
+        if parcel["valid"]:
+            types, parcel_metrics, holes = self._parcel_defects(frame, parcel, label, scale)
+            damage_types += types
+            metrics.update(parcel_metrics)
+            notes.append("viền kiện đạt" if not types else "viền/bề mặt kiện có lỗi")
+        else:
+            notes.append("chưa kiểm tra viền kiện: " + parcel["reason"])
+
         if damage_types:
             damaged: bool | None = True
-            reason = "Visible package defect detected: " + ", ".join(damage_types)
-        elif shape_ready:
+        elif (
+            label is not None and label.ok is None and self.settings.get("require_label_check", True)
+        ) or (not parcel["valid"] and self.settings.get("require_parcel_outline", False)):
+            damaged = None
+        elif (label is not None and label.ok) or parcel["valid"]:
             damaged = False
-            reason = "Target parcel surface and outline passed the configured gates"
         else:
             damaged = None
-            reason = "Target parcel found; capture an empty-scene reference for shape inspection"
-        confidence = min(
-            1.0,
-            max(
-                package.confidence,
-                hole_metrics.get("surface_hole_area_ratio", 0.0)
-                / max(float(self.settings.get("surface_hole_min_area_ratio", 0.00020)), 1e-6),
-            ),
-        )
+        reason = "; ".join(notes)
+        if damage_types:
+            reason = "Phát hiện lỗi: " + ", ".join(damage_types) + " — " + reason
+
+        overlay = frame.copy()
+        red, green, blue = (0, 0, 255), (55, 220, 125), (255, 170, 45)
+        bbox = None
+        if parcel.get("contour") is not None and parcel["valid"]:
+            bad = any(t in damage_types for t in ("deformation", "dent_or_edge_tear", "hole_or_puncture"))
+            cv2.drawContours(overlay, [parcel["contour"]], -1, red if bad else green, 4)
+            bbox = cv2.boundingRect(parcel["contour"])
+        if label is not None and label.contour is not None:
+            cv2.drawContours(overlay, [label.contour], -1, red if label.ok is False else blue, 3)
+            if label.ok is False and label.notch_point is not None:
+                cv2.circle(overlay, label.notch_point, int(0.3 * scale), red, 5)
+                cv2.putText(overlay, "RACH NHAN", (label.notch_point[0] - 60, label.notch_point[1] - int(0.35 * scale)),
+                            cv2.FONT_HERSHEY_SIMPLEX, 1.0, red, 3, cv2.LINE_AA)
+            bbox = bbox or cv2.boundingRect(label.contour)
+        for blob in holes:
+            hx, hy, hw, hh = cv2.boundingRect(blob)
+            cv2.rectangle(overlay, (hx, hy), (hx + hw, hy + hh), red, 3)
+            cv2.putText(overlay, "THUNG LO", (hx, max(25, hy - 8)), cv2.FONT_HERSHEY_SIMPLEX,
+                        0.8, red, 2, cv2.LINE_AA)
+        if not parcel["valid"]:
+            # cv2.putText has no Vietnamese glyphs: ASCII status only.
+            cv2.putText(overlay, "VIEN KIEN: CHUA KIEM TRA - " + parcel.get("code", "NO_REFERENCE"),
+                        (20, 50), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 200, 255), 3, cv2.LINE_AA)
+        hole_mask = np.zeros(frame.shape[:2], dtype=np.uint8)
+        cv2.drawContours(hole_mask, holes, -1, 255, cv2.FILLED)
+        debug = {"damage_overlay": overlay, "surface_hole_mask": hole_mask}
+        if parcel.get("mask") is not None:
+            debug["damage_mask"] = parcel["mask"]
+        if label is not None and label.mask is not None:
+            debug["label_paper_mask"] = label.mask
+        confidence = 0.9 if damaged is not None else 0.0
         return (
             DamageAssessment(
                 calibrated=True,
                 damaged=damaged,
-                damage_types=tuple(damage_types),
-                confidence=float(confidence),
-                metrics=metrics,
-                bbox=clipped,
+                damage_types=tuple(dict.fromkeys(damage_types)),
+                confidence=confidence,
+                metrics={key: float(value) for key, value in metrics.items()},
+                bbox=bbox if bbox is not None else package.bbox,
                 reason=reason,
             ),
-            {
-                "damage_roi": image,
-                "damage_mask": shape_mask,
-                "surface_hole_mask": hole_mask,
-                "damage_overlay": overlay,
-            },
+            debug,
         )
 
     def inspect(

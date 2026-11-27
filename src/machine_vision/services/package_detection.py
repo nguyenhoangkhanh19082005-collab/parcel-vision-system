@@ -17,12 +17,13 @@ class QrAnchoredPackageDetector:
 
     def __init__(self, settings: dict, label_settings: dict):
         self.settings = settings
-        rectification = label_settings.get("rectification", {})
+        # Empirical label extent around the QR, used only to box the parcel. It is
+        # deliberately separate from the (square) rectification target: the visible
+        # label is often shorter than a full A6 (wrapped over the carton edge), and
+        # boxing a full A6 below the QR runs onto the floor and fakes "holes".
         self.qr_target_roi = tuple(
             float(value)
-            for value in rectification.get(
-                "qr_target_roi", [0.70, 0.54, 0.20, 0.20]
-            )
+            for value in settings.get("label_qr_roi", [0.70, 0.54, 0.20, 0.20])
         )
         self._fast_qr = cv2.QRCodeDetector()
         try:

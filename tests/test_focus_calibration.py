@@ -1,7 +1,6 @@
 import runpy
 from pathlib import Path
 
-
 MODULE = runpy.run_path(str(Path("scripts") / "analyze_focus_samples.py"))
 best_threshold = MODULE["best_threshold"]
 

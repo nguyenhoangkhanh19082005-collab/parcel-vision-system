@@ -12,7 +12,9 @@ dataset/analysis/
 work/
 team-share/
 exports/
-logs/
+# Logs: keep only the work log
+logs/*
+!logs/CHANGELOG.md
 build/
 dist/
 *.egg-info/
@@ -31,3 +33,24 @@ assets/digital_twin/models/
 # Local transfer packages must not be committed back into the repository.
 *.zip
 *.7z
+
+# ML evaluation environment and Hugging Face downloads (docs/ml_pretrained_eval.md)
+.venv-ml/
+models/hf/
+models/*.npz
+tmp/pip_cache/
+
+# Working files, station photos (labels show names/addresses/phones) and backups
+tmp/
+dataset/station/
+assets/logo/*_backup_*.png
+models/hf/
+
+# Firmware build output: keep only the .bin files
+firmware/**/export/*.elf
+firmware/**/export/*.map
+
+# 2026-11-25: recorded belt runs show real shipping labels (names, phones) and are large
+dataset/station_runs/
+# Local backups made before each change
+.bak_*/

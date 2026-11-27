@@ -5,15 +5,22 @@ station:
 
 camera:
   index: 0
-  backend: "dshow"
+  backend: "msmf"
   width: 2560
   height: 1440
   fps: 30
   # The Stafor sample set negotiated YUY2 at 2560x1440 / 30 FPS.
   fourcc: "YUY2"
-  autofocus: true
+  # Stafor 2K is fixed-focus (verified 2026-10-30: focus 0..255 changes nothing on
+  # MSMF or DShow). Sharpness can only be changed optically; see scripts/focus_assist.py.
+  autofocus: null
   focus: null
-  exposure: null
+  # Fixed exposure (log2 seconds, -7 ~ 1/128 s) for the conveyor station with the
+  # livestream lamp, 2026-10-31. Auto exposure meters on the dark wood and clips
+  # the white label: per-frame QR decode was 33-50 % on auto vs 93-100 % at -7.
+  # Re-measure (tmp/_review/exp4.py) after changing lamp brightness/position.
+  # null = auto exposure.
+  exposure: -7
   gain: null
   warmup_frames: 12
 
@@ -27,21 +34,29 @@ installation:
 
 acquisition:
   burst_frames: 15
+  # false (2026-11-23, trạm chỉ xét QR): khung dưới ngưỡng nét vẫn được đọc QR thay vì bị
+  # loại ngay; đọc được QR hay không mới quyết định. true = giữ cổng chất lượng như cũ.
+  quality_gate_blocks: false
   stable_frames: 4
   motion_threshold: 3.5
-  # Conservative gates: QR and logo remain usable at 30 cm.
-  min_laplacian: 12.5
-  min_tenengrad: 1180.0
+  # Station gates, calibrated 2026-10-31 on the conveyor fixture at exposure -7:
+  # a still label measures Laplacian 2.78-2.84 / Tenengrad 359-375 with 100 % QR
+  # decode, so the gates sit ~75-80 % below that to reject motion-blurred frames.
+  # Both values scale with exposure/lamp brightness: re-calibrate after changes.
+  # (Previous 30 cm dataset gates: Laplacian 12.5, Tenengrad 1180.)
+  min_laplacian: 2.2
+  min_tenengrad: 280.0
   max_highlight_ratio: 0.03
-  # Temporary setup while the camera has no conveyor fixture. The GUI starts in
-  # BENCH mode so the current 15-30 cm floor/desk test is not blocked by the
-  # stricter commissioned-conveyor gates above.
-  bench_mode_default: true
+  # BENCH = temporary floor/desk setup (looser motion gate, bench background).
+  # 2026-11-21: the conveyor fixture, lamp and background are final, so the GUI
+  # starts in conveyor mode (gates above, config/calibration/empty_belt.png).
+  bench_mode_default: false
   bench:
     stable_frames: 2
     motion_threshold: 4.5
-    min_laplacian: 3.0
-    min_tenengrad: 450.0
+    # Same sharpness calibration as above (was 3.0 / 450 before exposure -7).
+    min_laplacian: 2.2
+    min_tenengrad: 280.0
     max_highlight_ratio: 0.06
 
 label:
@@ -51,27 +66,46 @@ label:
   # A6 portrait at 10 pixels/mm.
   rectify_width: 1050
   rectify_height: 1480
-  qr_roi: [0.67, 0.50, 0.29, 0.27]
+  # QR crop on the rectified label (QR target below plus a margin).
+  qr_roi: [0.70, 0.38, 0.28, 0.22]
   rectification:
     enabled: true
     method: "qr_anchor"
-    # Destination of the QR within the canonical 1050x1480 A6 image.
-    # Measured from the current Shopee Xpress A6 label. This prevents the
-    # rectified label from including the floor below the parcel.
-    qr_target_roi: [0.70, 0.54, 0.20, 0.20]
+    # "similarity" (rotation + scale + shift, least squares on the 4 QR corners) for
+    # the top-down camera. The exact "perspective" homography turned 2 px of QR
+    # corner noise into skew at the logo: logo detected 26-34/42 frames with
+    # +-2..4 px corner jitter vs 42/42 with similarity (2026-11-01, 0 false positives).
+    transform: "similarity"
+    # Destination of the QR within the canonical 1050x1480 image.
+    # The QR is physically square, so it must be square in pixels too:
+    # 0.20 * 1050 = 210 px = 0.141892 * 1480. The previous [0.70, 0.54, 0.20, 0.20]
+    # gave 210x296 px and stretched the label 1.41x vertically. This is the geometry
+    # the operator logo template (Shopee XPRESS) was calibrated with; the stacked
+    # Shopee SPX label also fits inside it. The rectifier enforces square pixels
+    # from the width value regardless of the height entered here.
+    qr_target_roi: [0.742857, 0.418919, 0.20, 0.141892]
     min_area_ratio: 0.20
     canny_low: 50
     canny_high: 150
 
 qr:
-  try_inverted: true
+  # Tem in chữ đen trên nền trắng: bỏ biến thể đảo màu (nhanh hơn ~25% khi không có mã).
+  try_inverted: false
   upscale: 2.0
   # Hard 25/30 cm samples were recovered by adding a second 3x attempt.
   upscales: [2.0, 3.0]
+  # Không phóng ảnh quá 12 MP (khung 2K giữ nguyên; vùng cắt nhỏ vẫn phóng 2x/3x).
+  max_upscaled_pixels: 12000000
+  # Khung nét nhất không đọc được QR: thử thêm tối đa 2 khung khác trong loạt.
+  extra_frame_attempts: 2
 
 package_detection:
   # QR-anchored target selection: the parcel that owns the decoded QR is boxed,
   # even when another parcel, a hand or the floor is visible in the same frame.
+  # QR position inside the *visible* label as [x, y, w, h] fractions; only used to
+  # estimate the label/parcel box. Independent of label.rectification.qr_target_roi
+  # (which must stay square for an undistorted label image).
+  label_qr_roi: [0.70, 0.54, 0.20, 0.20]
   live_interval_frames: 10
   live_max_dimension: 1280
   live_border_margin_ratio: 0.015
@@ -85,7 +119,9 @@ package_detection:
   vertical_padding_ratio: 0.025
 
 logo:
-  enabled: true
+  # 2026-11-23: trạm chỉ phân loại theo QR; logo không còn là điều kiện PASS.
+  # Đặt true + classification.require_logo: true để bật lại.
+  enabled: false
   template_path: "assets/logo/spx_template.png"
   # GUI calibration overrides are stored beside the executable and reused at startup.
   calibration_path: "config/calibration/logo_calibration.json"
@@ -96,13 +132,36 @@ logo:
   search_roi: [0.18, 0.08, 0.44, 0.23]
   # Bench validation: 10/10 current Shopee Xpress labels passed; blank/background
   # controls remained negative with the calibrated operator template.
+  # Operator calibration refuses a template softer than this (Laplacian variance).
+  # 8.0 suited the 30-40 cm dataset; the sharpest logo crop at the current station
+  # (exposure -7) measures 6.6, and a template should match the runtime blur.
+  # 2026-11-10: on a real parcel the label sits above the focus plane; the logo
+  # crop measures 3.4. Template recaptured there: 20/20 detected, 0/20 with the
+  # logo blanked (max score 0.06).
+  min_template_sharpness: 3.0
+  # Additional label layouts. The primary template above is the operator-calibrated
+  # one (Shopee XPRESS); calibration never overwrites these extras.
+  extra_templates:
+    - name: "spx_stacked"
+      # Cropped at 40 cm from dataset/raw on the square-QR canonical label.
+      path: "assets/logo/spx_stacked_template.png"
+      search_roi: [0.18, 0.04, 0.40, 0.26]
   threshold: 0.12
-  min_good_matches: 8
+  # 6 (was 8): with the 2026-10-31 station template, every miss scored 0.13-0.15
+  # but had 6-7 good matches. 55/55 station frames detected, 0/55 false positives
+  # with the logo blanked out (max score 0.02).
+  min_good_matches: 6
   min_inlier_ratio: 0.40
   match_ratio: 0.76
 
 damage:
-  enabled: true
+  # 2026-11-23: trạm chỉ xét QR (đọc được hay không). Rách tem ở chỗ khác không quan trọng;
+  # QR rách/mờ thể hiện qua tỉ lệ đọc được (classification.min_qr_read_ratio).
+  # true = bật lại kiểm tra rách viền tem (+ bề mặt thùng nếu check_parcel_surface).
+  enabled: false
+  # 2026-11-23: chỉ kiểm tra RÁCH TEM (label_integrity, không cần ảnh nền).
+  # true = kiểm tra thêm móp/khuyết viền và thủng lỗ trên thùng (cần ảnh nền trống).
+  check_parcel_surface: false
   # Must be captured with the conveyor empty and the final lighting/camera position.
   background_path: "config/calibration/empty_belt.png"
   # Captured from the GUI with no parcel in view for the current floor/desk setup.
@@ -120,31 +179,48 @@ damage:
   max_vertices: 8
   min_hole_area_ratio: 0.002
   hole_border_margin_px: 9
-  # Direct visible-surface scan inside the QR-selected package box. The label is
-  # masked so black text and the QR cannot be confused with a puncture.
+  # --- QR-anchored target inspection (redesign 2026-11-04, docs/vision_redesign.md) ---
+  # Lengths below are in QR side units, so they hold at any camera height.
+  # 1) Label tear, no background needed: label paper = pixels brighter than
+  #    ratio x the QR quiet zone and within max_chroma of its colour.
+  label_paper_lightness_ratio: 0.80
+  label_paper_max_chroma: 7.0
+  label_close_qr: 0.20          # fills print/barcode inside the label
+  label_open_qr: 0.20           # cuts thin bright leaks (belt rails)
+  label_max_notch_qr: 0.27      # station: intact <= 0.16, torn 0.39-0.41
+  label_min_area_qr2: 4.0
+  require_label_check: true     # label not measurable -> MANUAL_REVIEW
+  # 2) Parcel outline from the empty-scene reference: component holding the QR.
+  max_background_change: 0.05   # changed share of the scene outside the parcel
+  max_parcel_area_ratio: 0.70   # above this the reference no longer matches
+  parcel_open_qr: 0.15          # cut moving-belt glare / cable tails
+  parcel_max_notch_qr: 0.40
+  # Outline skipped (stale reference) still allows PASS on label + QR + logo when
+  # false; true sends such parcels to MANUAL_REVIEW.
+  require_parcel_outline: false
+  # 3) Holes strictly inside the parcel, away from its edge and the label.
   surface_hole_contrast: 45
-  surface_hole_min_threshold: 35
-  surface_hole_max_threshold: 115
-  surface_hole_min_area_ratio: 0.00020
-  surface_hole_max_area_ratio: 0.020
   surface_hole_max_aspect: 3.2
-  surface_hole_min_fill: 0.30
-  label_mask_padding_px: 10
-  target_shape_min_area_ratio: 0.25
+  hole_min_diameter_qr: 0.10
 
 classification:
   # Test QR/logo/damage locally while Supabase is not commissioned.
-  local_test_mode: true
+  # 25/11: tắt -> tra cứu đơn thật trên Supabase (tự bật lại nếu chưa cấu hình .env).
+  local_test_mode: false
   local_test_bin: "LOCAL_TEST"
   reject_bin: "REJECT"
   label_reject_bin: "REJECT"
   defect_bin: "DEFECT"
   unknown_bin: "MANUAL_REVIEW"
-  destination_field: "destination_bin"
+  # Cột của bảng orders chứa số sọt đích.
+  destination_field: "destination_chute_id"
   require_qr: true
   require_waybill: true
-  require_logo: true
-  require_damage_check: true
+  require_logo: false
+  require_damage_check: false
+  # QR phải đọc được (cùng nội dung) ở ít nhất tỉ lệ này trong loạt ảnh; thấp hơn = QR
+  # rách hoặc mờ, khó quét -> sọt lỗi. Tem mới (QR 28 mm) đọc 12/12 khung.
+  min_qr_read_ratio: 0.5
 
 audit:
   enabled: true
@@ -164,9 +240,160 @@ controller:
   # Manual UDP control only; no conveyor automation or speed feedback.
   host: "192.168.2.100"
   port: 8120
-  default_speed: 150
+  # 2026-11-23: PWM 150 quá nhanh cho camera dừng kiện; vận hành ở 30-50.
+  default_speed: 40
 
 supabase:
-  enabled: false
-  table: "shipments"
-  waybill_column: "waybill_code"
+  # Bật sau khi đã đặt SUPABASE_URL / SUPABASE_KEY trong .env và đặt
+  # classification.local_test_mode: false. Xem docs/HUONG_DAN_UPLOAD_TRANG_THAI.md.
+  # 25/11: BẬT. Thiếu file .env (SUPABASE_URL / SUPABASE_KEY) thì phần mềm tự chạy chế độ
+  # kiểm tra cục bộ và báo trên GUI, không lỗi.
+  enabled: true
+  # Danh sách đơn (chỉ cột định tuyến) được giữ bản sao trên máy, làm mới mỗi ngần này giây.
+  cache_refresh_s: 60
+  # Kết quả ghi xuống outbox trước rồi gửi nền; mất mạng thì thử lại mỗi ngần này giây.
+  retry_s: 10
+  # Tra cứu đơn hàng: bảng orders, khóa là mã vận đơn trong QR.
+  table: "orders"
+  waybill_column: "tracking_code"
+  select_columns: "id,tracking_code,destination_chute_id,destination_hub,routing_code,status"
+  # Ghi kết quả kiểm tra: mỗi lần kiểm tra thêm một dòng vào sorting_logs.
+  upload_results: true
+  log_table: "sorting_logs"
+  station_id: "VISION-01"
+  scanned_from: "MACHINE_VISION"
+  # Sọt nhận kiện bị loại / cần kiểm tra lại (kiện móp, thủng, tem lỗi, mã lạ).
+  reject_chute_id: 0
+  unknown_tracking_code: "UNKNOWN"
+  # Giá trị ghi vào cột sorting_logs.status theo từng quyết định.
+  status_map:
+    PASS: "SORTED"
+    REJECT: "REJECTED"
+    MANUAL_REVIEW: "MANUAL_REVIEW"
+  # Kết quả chưa gửi được (mất mạng) nằm ở đây và tự gửi lại ở lần kiểm tra sau.
+  outbox: "captures/supabase_outbox.jsonl"
+
+station_cycle:
+  # CHẠY TỰ ĐỘNG (tab BĂNG TẢI / ESP32), services/station_cycle.py.
+  # trigger "camera" (2026-11-22): camera dừng kiện (chỉ khi kiện nằm TRỌN khung hình) để kiểm tra,
+  #   kiện PASS chạy tới cảm biến quang ở
+  #   ĐIỂM GẮP, ESP32 tự dừng (firmware AUTO) -> robot gắp -> chạy tiếp. Kiện REJECT/MANUAL_REVIEW:
+  #   tắt AUTO, chạy qua cảm biến và rơi khỏi cuối băng tải.
+  #   SAU KHI DỜI CẢM BIẾN: chụp lại ảnh nền băng tải trống (cảm biến không còn trong ảnh).
+  # trigger "sensor": cảm biến đặt dưới camera, dừng một lần (cách cũ).
+  # PWM chạy lấy từ thanh trượt của tab băng tải; đặt "speed" ở đây để cố định.
+  trigger: "camera"
+  event_port: 8121
+  # PWM của chu trình tự động lấy từ thanh trượt nhưng bị kẹp trong khoảng này (2026-11-23).
+  speed_range: [30, 50]
+  # 25/11: cố định PWM 40 cho chạy tự động (không lấy theo thanh trượt) để thời gian
+  # camera -> điểm gắp và trễ dừng (pick_stop_delay_ms) luôn khớp nhau.
+  speed: 40
+  # Kiện tới điểm gắp mà camera chưa kiểm tra (bị cuốn qua khi kiện trước đang chuyển):
+  # chạy lùi đưa về dưới camera tối đa ngần này giây rồi kiểm tra. 0 = tắt (cho rơi sọt lỗi).
+  backup_max_s: 15   # 25/11: lần lùi đầu tiên trên băng thật mất ~8 s (2 lần sau ~3 s)
+  # Camera dừng lố (đầu kiện ra khỏi khung do quán tính/trễ): lùi băng tải từng nhịp ngắn
+  # (REV, chạy ngược về phía đầu băng tải, xa cảm biến) cho tới khi kiện nằm trọn khung.
+  recenter_pulses: 3        # 0 = tắt
+  recenter_speed: 30
+  recenter_pulse_s: 0.15
+  # sensor: cảm biến -> dừng dưới camera. camera: cảm biến -> dừng tại điểm gắp.
+  auto_stop_delay_ms: 300
+  # 2026-11-24: cảm biến đặt TRƯỚC điểm gắp; từ lúc cảm biến thấy mép trước của kiện tới lúc
+  # dừng để gắp: ban đầu ước lượng 1-1,5 s (1200 ms), 24/11 người vận hành yêu cầu chạy thêm 1 s
+  # -> 2200 ms (gửi xuống ESP32 qua AUTO:1:<ms>, cần firmware v2.1).
+  # Kiện dừng lố/thiếu điểm gắp thì chỉnh số này, KHÔNG cần nạp lại firmware.
+  pick_stop_delay_ms: 2200     # 24/11: chạy thêm 1 s so với 1200 theo người vận hành
+  # Không có robot mà kiện dừng đã qua khỏi cảm biến (trễ 2200 ms): cảm biến không thấy lúc
+  # người nhấc kiện. 0 = băng đứng chờ tới khi bấm ĐÃ LẤY KIỆN (phím Space) trên GUI.
+  # 25/11: trước là 8 s -> chưa kịp nhấc thì băng đẩy kiện PASS rơi xuống sọt lỗi.
+  manual_pick_s: 0
+  # Nếu mất gói AUTOSTOP, PC tự gửi STOP sau delay + grace. Phải ngắn hơn thời gian
+  # kiện đi qua cảm biến.
+  stop_grace_s: 0.8
+  settle_s: 0.4
+  # Chụp lại tối đa 2 lần khi ảnh mờ/chói; vẫn lỗi thì ghi MANUAL_REVIEW (sọt loại).
+  quality_retries: 1
+  release_timeout_s: 6.0
+  # camera -> cảm biến điểm gắp; robot phải gắp xong trong pick_timeout_s.
+  transfer_timeout_s: 10.0
+  pick_timeout_s: 120.0
+  poll_s: 0.25
+  # Phát hiện kiện vào khung hình (services/arrival.py), so với ảnh nền băng tải trống.
+  # Kiện phải cách nhau xa hơn quãng camera -> điểm gắp; kiện bị cuốn qua camera khi
+  # kiện trước đang được chuyển sẽ tới điểm gắp ở dạng MANUAL_REVIEW (thùng LỖI).
+  arrival:
+    # x, y, w, h. 24/11: chỉ lấy mặt băng giữa 2 thanh ray (ray ở x ~0,33 và ~0,67 trên
+    # ảnh nền hiện tại); ray nhôm trắng đổi sáng theo đèn nên hay bị coi là "kiện".
+    roi: [0.35, 0.0, 0.30, 1.0]
+    axis: "y"                     # băng tải chạy theo chiều dọc ảnh
+    center_line: 0.5              # ưu tiên dừng khi tâm kiện tới giữa khung hình
+    edge_margin: 0.02             # CHỈ dừng khi cả kiện nằm trọn trong khung (cách mép >= 2 %)
+    latency_s: 0.12               # bù trễ camera + UDP + motor; đo lại tại trạm
+    difference_threshold: 25
+    min_area_ratio: 0.04
+    confirm_frames: 2
+    empty_frames: 3
+    # 24/11: chỉ vùng thay đổi CÓ DI CHUYỂN mới được coi là kiện (băng đang chạy thì kiện
+    # luôn chạy theo). Vùng đứng yên (vệt sáng, bóng, ray) bị bỏ qua sau 1 s và được
+    # học vào ảnh nền sau 4 s. Đèn tắt (độ sáng ngoài 0,5-2 lần ảnh nền quá 2 s) -> FAULT.
+    moving_speed: 0.03
+    static_still_s: 1.0
+    static_absorb_s: 4.0
+    light_gain_range: [0.5, 2.0]
+    light_fault_s: 2.0
+    # 25/11: vệt phản chiếu đèn trên băng bóng CHẠY THEO BĂNG và đổi hình -> bị coi là kiện.
+    # Vùng chỉ là kiện khi trung vị độ sáng L >= 100 (vệt sáng <= 82, kiện thật 130-150)
+    # hoặc độ chi tiết >= 30. Điểm ảnh tối (< 80) và trơn (< 8) bị bỏ khỏi mặt nạ.
+    object_min_lightness: 100
+    object_min_texture: 30
+    glare_max_lightness: 80
+    glare_max_texture: 8
+
+# ---------------------------------------------------------------------------
+# Khổ tem vận đơn. Đổi một dòng này khi chuyển sang tem A7; mỗi khổ giữ mẫu logo
+# và file hiệu chỉnh riêng (LẤY MẪU LOGO trong GUI ghi vào đúng khổ đang chọn).
+# Mọi ngưỡng hình học (rách nhãn, lỗ thủng, móp viền) tính theo cạnh QR nên không
+# phụ thuộc khổ tem. Nắn nhãn neo theo QR: nếu bố cục A7 là A6 thu nhỏ thì ảnh nhãn
+# chuẩn hóa giống hệt A6, chỉ độ phân giải thấp hơn (cạnh QR ~0,705 lần).
+# ---------------------------------------------------------------------------
+label_format: "A7"    # 22/11/2026: tem web A7 đã phóng to QR lên 20 mm (trước: "A6")
+label_formats:
+  A6:
+    logo:
+      template_path: "assets/logo/spx_template.png"
+      calibration_path: "config/calibration/logo_calibration.json"
+  A7:
+    # 74 x 105 mm, tem do web in (bố cục KHÁC A6 thu nhỏ từ 22/11/2026): QR vector
+    # 20 x 20 mm (21 ô, mức M) đặt ở cột phải, góc trên-trái QR cách mép trái tem
+    # 51,35 mm và mép trên 41,4 mm (outputs/tem_in/phong_to_qr_tem.py). Tem cũ QR
+    # 15,4 mm tại (52,5; 42,4) mm.
+    # Mẫu logo tạm sinh từ mẫu A6 (scripts/simulate_a7_label.py --make-template)
+    # KHÔNG khớp tem web ("Shopaa EXPRESS" ở góc trên-trái): phải LẤY MẪU LOGO trên
+    # tem A7 thật trước khi chạy thật.
+    label:
+      # Vùng cắt QR trên ảnh nhãn chuẩn hóa (vị trí QR bên dưới + lề ~2,5 %).
+      qr_roi: [0.665, 0.37, 0.32, 0.24]
+      rectification:
+        # x = 51,35/74,21, y = 41,4/105,16, rộng = 20/74,21; cao = rộng x 1050/1480
+        # (rectifier ép pixel vuông theo chiều rộng).
+        qr_target_roi: [0.691953, 0.393686, 0.269506, 0.191203]
+    package_detection:
+      label_qr_roi: [0.692, 0.394, 0.270, 0.190]
+    logo:
+      template_path: "assets/logo/spx_template_a7.png"
+      calibration_path: "config/calibration/logo_calibration_a7.json"
+  A7_QR28:
+    # 23/11/2026: tem A7 bản "QR + logo lớn" (outputs/tem_in/phong_to_qr_logo_tem.py):
+    # QR 28 x 28 mm tại (44,25; 40,87) mm, logo phóng 1,35 lần ở (3,2–39,8; 2,9–8,8) mm.
+    # Chưa có mẫu logo: chọn khổ này rồi LẤY MẪU LOGO trên tem in thật (ghi file riêng).
+    label:
+      qr_roi: [0.57, 0.365, 0.42, 0.32]
+      rectification:
+        # x = 44,25/74,21, y = 40,87/105,16, rộng = 28,02/74,21; cao = rộng x 1050/1480
+        qr_target_roi: [0.596281, 0.388646, 0.377577, 0.267876]
+    package_detection:
+      label_qr_roi: [0.596, 0.389, 0.378, 0.267]
+    logo:
+      template_path: "assets/logo/spx_template_a7_qr28.png"
+      calibration_path: "config/calibration/logo_calibration_a7_qr28.json"

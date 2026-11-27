@@ -1,6 +1,6 @@
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import json
 
 import cv2
 import numpy as np

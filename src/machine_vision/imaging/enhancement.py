@@ -26,6 +26,19 @@ def unsharp_mask(image: np.ndarray, sigma: float = 1.0, amount: float = 0.5) -> 
     return cv2.addWeighted(base, 1.0 + amount, blurred, -amount, 0)
 
 
+def enhance_for_display(image: np.ndarray, sigma: float = 1.2, amount: float = 0.6) -> np.ndarray:
+    """Mild unsharp mask on luminance only, for operator view and audit images.
+
+    Sharpening L (Lab) instead of B/G/R avoids colour fringes on the brown carton.
+    It improves legibility of soft text; it cannot recover detail lost to defocus.
+    """
+    if image.ndim == 2:
+        return unsharp_mask(image, sigma, amount)
+    lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)
+    lab[:, :, 0] = unsharp_mask(lab[:, :, 0], sigma, amount)
+    return cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
+
+
 def qr_variants(image: np.ndarray, upscale: float = 2.0, inverted: bool = True) -> list[np.ndarray]:
     base = grayscale(image)
     contrast = clahe(base)

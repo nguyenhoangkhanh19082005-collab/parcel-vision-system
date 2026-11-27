@@ -43,3 +43,47 @@ Firmware gốc **không tự dừng khi mất gói/đứt cáp LAN/GUI treo**; k
 ## Cách kiểm tra an toàn
 
 Thử UDP giả lập không có động cơ trước (`tests/test_conveyor_udp.py`). Khi dùng phần cứng: tháo cơ cấu tải hoặc giữ vùng nguy hiểm trống, chuẩn bị ngắt nguồn motor vật lý, PING trước, chọn PWM thấp, chỉ nhấn FWD/REV khi giám sát trực tiếp, STOP và quan sát motor dừng thật. Mất ACK → ngắt nguồn động lực bằng phần cứng và kiểm tra tại chỗ.
+
+## Firmware v2.0: băng tải + cảm biến quang (2026-11-03)
+
+Mã nguồn: [`../firmware/conveyor_sensor/conveyor_sensor.ino`](../firmware/conveyor_sensor/conveyor_sensor.ino). Bản gốc `sketch_sep19a.ino` được giữ nguyên. Đã biên dịch với Arduino-ESP32 core 3.3.7, board *DOIT ESP32 DEVKIT V1*: 24% flash, 6% RAM, không cảnh báo. **Chưa chạy thử trên phần cứng.**
+
+### Chân theo sơ đồ "BĂNG TẢI VÀ CẢM BIẾN"
+| Khối | Chân ESP32 |
+|---|---|
+| W5500 | MOSI 23, MISO 19, SCK 18, CS 5, RST 4 |
+| BTS7960 | RPWM 25, LPWM 26, R_EN 27, L_EN 14; R_IS 34, L_IS 35 (đọc mV) |
+| Cảm biến quang (net `Proximity`, nguồn 5 V) | GPIO 13, `INPUT_PULLUP`, lọc nhiễu 15 ms |
+
+Mặc định là cảm biến NPN thường mở (kiểu E18-D80NK): ngõ ra xuống LOW khi có vật. Nếu cảm biến của bạn ngược lại (PNP), đặt `SENSOR_ACTIVE_LOW = false`.
+
+> **Kiểm tra điện áp trước khi cắm vào ESP32:** cấp 5 V cho cảm biến, không có vật, đo ngõ ra so với GND. Nếu đo ra khoảng 5 V (cảm biến có điện trở kéo lên 5 V bên trong) thì phải thêm cầu chia áp, ví dụ 10 kΩ nối tiếp và 20 kΩ xuống GND, hoặc diode Schottky nối ngược chiều về chân ra. GPIO của ESP32 chỉ chịu tối đa 3,6 V.
+
+### Giao thức
+Bốn lệnh cũ giữ **nguyên định dạng**, nên GUI hiện tại không cần sửa: `PING`→`PONG`, `FWD:n`, `REV:n`, `STOP:0`→`ACK:… (State: … Speed: …)`.
+
+| Lệnh mới (cổng 8120) | Phản hồi |
+|---|---|
+| `STATUS` | `STATUS:<FWD/REV/STOP>:<pwm>:SENSOR=<0/1>:COUNT=<n>:AUTO=<0/1>:DELAY=<ms>:ISR=<mV>:ISL=<mV>:UP=<s>` |
+| `AUTO:<0/1>:<ms>` | `ACK:AUTO:…`. Khi bật, băng tải đang chạy FWD sẽ tự dừng `<ms>` sau khi cảm biến thấy kiện |
+| `RESETCOUNT` | `ACK:RESETCOUNT` |
+| Lệnh sai hoặc PWM ngoài 1–255 | `ERR:…`. Bản cũ trả ACK cả với lệnh sai |
+
+Sự kiện được đẩy tới **cổng 8121** của IP đã gửi lệnh hợp lệ gần nhất:
+- `EVT:SENSOR:<1 = có vật / 0 = hết vật>:<đếm>:<ms>`
+- `EVT:AUTOSTOP:<đếm>`
+- `EVT:WATCHDOG_STOP`
+- `EVT:OVERCURRENT_STOP:<mV>`
+
+### Cơ chế an toàn đã thêm (không thay thế nút dừng khẩn vật lý)
+- **Watchdog 3 s:** motor đang chạy mà không nhận gói hợp lệ nào trong 3 s thì tự dừng. GUI ping mỗi 1 s và ngừng ping khi mất phản hồi.
+- **Rút cáp LAN** khi đang chạy → dừng.
+- **Đảo chiều trực tiếp** FWD↔REV: ngắt cả hai nhánh 150 ms trước khi đảo.
+- **Quá dòng:** tắt mặc định (`OVERCURRENT_MV = 0`). Đọc giá trị `ISR`/`ISL` khi băng tải chạy có tải rồi mới đặt ngưỡng.
+- Khi khởi động, motor được tắt **trước mọi thao tác khác**.
+
+### Kiểm tra cảm biến không cần GUI
+```
+.\.venv\Scripts\python.exe scripts\conveyor_sensor_monitor.py
+```
+Script in `STATUS` mỗi khi trạng thái đổi, và in mọi `EVT:*`. Các gói `STATUS` cũng nuôi watchdog, nên không chạy song song với tab băng tải của GUI. Serial Monitor (115200 baud) in trạng thái mỗi 3 s. Khi chưa nhận được W5500, Serial vẫn in mỗi lần cảm biến đổi trạng thái (`EVT:SENSOR…`), nên có thể thử cảm biến chỉ với cáp USB.

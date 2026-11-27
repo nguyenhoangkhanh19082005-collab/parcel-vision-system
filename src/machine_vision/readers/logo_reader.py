@@ -10,6 +10,7 @@ import cv2
 import numpy as np
 
 from machine_vision.imaging.enhancement import crop_fraction
+from machine_vision.imaging.focus import laplacian_variance
 from machine_vision.models import LogoAssessment
 
 
@@ -61,6 +62,7 @@ class TemplateLogoDetector:
         self._template_keypoints = []
         self._template_descriptors = None
         self._reload_template()
+        self._load_extra_templates()
 
     def _active_template_path(self) -> Path:
         if self.override_template_path.is_file():
@@ -99,45 +101,90 @@ class TemplateLogoDetector:
         gray = image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
         return cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(gray)
 
+    def _load_extra_templates(self) -> None:
+        """Load additional bundled templates for other label layouts.
+
+        One template covers one label design only (Shopee XPRESS vs the stacked
+        Shopee SPX logo). Extras keep their own search ROI and are never touched
+        by operator calibration, which only replaces the primary template.
+        """
+        self.extra_templates: list[dict] = []
+        for index, item in enumerate(self.settings.get("extra_templates") or []):
+            if not isinstance(item, dict) or not item.get("path"):
+                continue
+            path = Path(str(item["path"]))
+            path = path if path.is_absolute() else self.project_root / path
+            image = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE) if path.is_file() else None
+            if image is None:
+                continue
+            keypoints, descriptors = self._sift.detectAndCompute(self._prepare(image), None)
+            if descriptors is None or len(keypoints) < 4:
+                continue
+            self.extra_templates.append(
+                {
+                    "name": str(item.get("name", f"extra_{index}")),
+                    "shape": image.shape[:2],
+                    "keypoints": keypoints,
+                    "descriptors": descriptors,
+                    "search_roi": list(item.get("search_roi", self.search_roi)),
+                }
+            )
+
     def detect(self, label: np.ndarray) -> tuple[LogoAssessment, np.ndarray]:
-        search = crop_fraction(label, self.search_roi)
-        if self.template is None:
+        candidates = []
+        if (
+            self.template is not None
+            and self._template_descriptors is not None
+            and len(self._template_keypoints) >= 4
+        ):
+            candidates.append(
+                {
+                    "name": "operator",
+                    "shape": self.template.shape[:2],
+                    "keypoints": self._template_keypoints,
+                    "descriptors": self._template_descriptors,
+                    "search_roi": self.search_roi,
+                }
+            )
+        candidates.extend(self.extra_templates)
+
+        if not candidates:
+            search = crop_fraction(label, self.search_roi)
+            reason = (
+                f"Logo template not found: {self.template_path}"
+                if self.template is None
+                else "Logo template does not contain enough visual features"
+            )
             return (
                 LogoAssessment(
-                    calibrated=False,
-                    present=None,
-                    threshold=self.threshold,
-                    reason=f"Logo template not found: {self.template_path}",
+                    calibrated=False, present=None, threshold=self.threshold, reason=reason
                 ),
                 search,
             )
 
-        prepared = self._prepare(search)
-        if self._template_descriptors is None or len(self._template_keypoints) < 4:
-            return (
-                LogoAssessment(
-                    calibrated=False,
-                    present=None,
-                    threshold=self.threshold,
-                    reason="Logo template does not contain enough visual features",
-                ),
-                search,
-            )
+        # Best template wins: any "present" beats "absent", then the higher score.
+        best: tuple[tuple[bool, float], LogoAssessment, np.ndarray] | None = None
+        for template in candidates:
+            search = crop_fraction(label, template["search_roi"])
+            assessment = self._match(template, search)
+            key = (bool(assessment.present), assessment.score)
+            if best is None or key > best[0]:
+                best = (key, assessment, search)
+        return best[1], best[2]
 
-        keypoints, descriptors = self._sift.detectAndCompute(prepared, None)
+    def _match(self, template: dict, search: np.ndarray) -> LogoAssessment:
+        name = template["name"]
+        keypoints, descriptors = self._sift.detectAndCompute(self._prepare(search), None)
         if descriptors is None or len(keypoints) < 4:
-            return (
-                LogoAssessment(
-                    calibrated=True,
-                    present=False,
-                    threshold=self.threshold,
-                    reason="Expected logo was not detected",
-                ),
-                search,
+            return LogoAssessment(
+                calibrated=True,
+                present=False,
+                threshold=self.threshold,
+                reason=f"Expected logo was not detected ({name})",
             )
 
         matcher = cv2.BFMatcher()
-        pairs = matcher.knnMatch(self._template_descriptors, descriptors, k=2)
+        pairs = matcher.knnMatch(template["descriptors"], descriptors, k=2)
         ratio = float(self.settings.get("match_ratio", 0.75))
         good = [pair[0] for pair in pairs if len(pair) == 2 and pair[0].distance < ratio * pair[1].distance]
         inliers = 0
@@ -145,7 +192,7 @@ class TemplateLogoDetector:
         bbox = None
         if len(good) >= 4:
             source = np.float32(
-                [self._template_keypoints[match.queryIdx].pt for match in good]
+                [template["keypoints"][match.queryIdx].pt for match in good]
             ).reshape(-1, 1, 2)
             destination = np.float32(
                 [keypoints[match.trainIdx].pt for match in good]
@@ -155,30 +202,27 @@ class TemplateLogoDetector:
                 inliers = int(mask.sum())
                 inlier_ratio = inliers / len(good)
             if homography is not None:
-                height, width = self.template.shape[:2]
+                height, width = template["shape"]
                 corners = np.float32(
                     [[[0, 0]], [[width, 0]], [[width, height]], [[0, height]]]
                 )
                 transformed = cv2.perspectiveTransform(corners, homography).astype(np.int32)
                 bbox = cv2.boundingRect(transformed)
 
-        score = inliers / max(1, len(self._template_keypoints))
+        score = inliers / max(1, len(template["keypoints"]))
         present = bool(
             len(good) >= self.minimum_matches
             and inlier_ratio >= self.minimum_inlier_ratio
             and score >= self.threshold
         )
         reason = "Expected logo detected" if present else "Expected logo was not detected"
-        return (
-            LogoAssessment(
-                calibrated=True,
-                present=present,
-                score=float(score),
-                threshold=self.threshold,
-                bbox=bbox,
-                reason=reason,
-            ),
-            search,
+        return LogoAssessment(
+            calibrated=True,
+            present=present,
+            score=float(score),
+            threshold=self.threshold,
+            bbox=bbox,
+            reason=f"{reason} ({name})",
         )
 
     def calibrate(
@@ -198,6 +242,15 @@ class TemplateLogoDetector:
                 f"Vùng logo quá nhỏ; cần tối thiểu {minimum_width}x{minimum_height} px"
             )
         crop = label[y : y + height, x : x + width].copy()
+        # A blurred template caps every later match score (the September template
+        # measured Laplacian 3.2 vs 19-52 for in-focus logo crops), so refuse it.
+        sharpness = laplacian_variance(crop)
+        minimum_sharpness = float(self.settings.get("min_template_sharpness", 8.0))
+        if sharpness < minimum_sharpness:
+            raise ValueError(
+                f"Ảnh logo quá mờ để làm mẫu (Laplacian {sharpness:.1f} < "
+                f"{minimum_sharpness:.1f}). Chỉnh nét/khoảng cách rồi chụp lại."
+            )
         keypoints, descriptors = self._sift.detectAndCompute(self._prepare(crop), None)
         minimum_features = int(self.settings.get("min_template_features", 12))
         if descriptors is None or len(keypoints) < minimum_features:
@@ -251,6 +304,7 @@ class TemplateLogoDetector:
             "image_size": [image_width, image_height],
             "template_size": [width, height],
             "sift_keypoints": len(keypoints),
+            "laplacian": round(sharpness, 2),
         }
         self.calibration_path.parent.mkdir(parents=True, exist_ok=True)
         json_temporary = self.calibration_path.with_suffix(".json.tmp")
