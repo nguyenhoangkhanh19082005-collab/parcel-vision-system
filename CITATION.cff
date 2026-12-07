@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "Parcel Vision System: camera-triggered QR inspection for a parcel-sorting conveyor"
+type: software
+authors:
+  - family-names: "Nguyen"
+    given-names: "Hoang Khanh"
+repository-code: "https://github.com/nguyenhoangkhanh19082005-collab/parcel-vision-system"
+license: MIT
+version: "0.4.0"
+date-released: "2026-12-07"
+keywords:
+  - machine vision
+  - QR code
+  - conveyor
+  - OpenCV
+  - PyQt6
+  - digital twin
+  - ESP32

@@ -2,56 +2,92 @@
 
 # Parcel Vision System
 
-**A camera-triggered machine-vision station that stops parcels on a moving conveyor, reads their QR waybill and decides where each one goes.**
+**Camera-triggered machine vision for a parcel-sorting conveyor:**<br>
+**stop the parcel, read the QR waybill, decide where it goes.**
 
-![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
-![OpenCV](https://img.shields.io/badge/OpenCV-4.10-5C3EE8?logo=opencv&logoColor=white)
-![PyQt6](https://img.shields.io/badge/GUI-PyQt6-41CD52?logo=qt&logoColor=white)
-![ZXing-C++](https://img.shields.io/badge/QR-ZXing--C%2B%2B-555)
-![ESP32](https://img.shields.io/badge/Firmware-ESP32%20%2B%20W5500-E7352C?logo=espressif&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-128%20passed-2ea44f)
+[![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![OpenCV](https://img.shields.io/badge/OpenCV-4.10-5C3EE8?logo=opencv&logoColor=white)](https://opencv.org/)
+[![PyQt6](https://img.shields.io/badge/GUI-PyQt6-41CD52?logo=qt&logoColor=white)](https://www.riverbankcomputing.com/software/pyqt/)
+[![ZXing-C++](https://img.shields.io/badge/QR-ZXing--C%2B%2B-555)](https://github.com/zxing-cpp/zxing-cpp)
+[![ESP32](https://img.shields.io/badge/Firmware-ESP32%20%2B%20W5500-E7352C?logo=espressif&logoColor=white)](firmware/conveyor_sensor/)
+[![Tests](https://img.shields.io/badge/tests-128%20passed-2ea44f)](tests/)
+[![Platform](https://img.shields.io/badge/platform-Windows-0078D6?logo=windows&logoColor=white)](#quick-start)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-[Tiếng Việt](README.vi.md) · [How it works](#how-it-works) · [Results](#results-on-the-real-conveyor) · [Quick start](#quick-start) · [Docs](#documentation)
-
-<img src="docs/media/arrival_detection.gif" alt="Camera view while a parcel rides in; the detector draws the parcel box and sends STOP when it is fully inside and centred" width="820">
-
-<sub>Real frames from the station (2026-11-25). Left: camera view, ROI and the tracked parcel. Right: what the detector sees, the Lab difference against the empty belt. Label text is blurred for privacy.</sub>
-
-</div>
-
----
-
-## What it does
-
-The station sits above a 100 mm wide belt in a parcel-sorting cell. For every parcel it:
-
-1. **Detects the parcel with the camera alone** while the belt runs, predicts where it will be after the stop latency and stops the belt with the parcel fully in view.
-2. **Inspects a burst of 15 frames**: picks the sharpest, finds the QR code from its finder patterns, rectifies the shipping label on the QR corners and reads the waybill.
-3. **Decides** PASS / REJECT / MANUAL_REVIEW, looks up the order to get its destination bin, releases the parcel to the robot pick point and logs the result to the database, queueing it on disk if the network is down.
-
-It is one part of a larger sorting cell (6-axis robot arm, digital twin, web dashboard): see [vision-robotic-parcel-sorting](https://github.com/nguyenhoangkhanh19082005-collab/vision-robotic-parcel-sorting).
-
-## Demo
+[**Demo**](#demo) · [**How it works**](#how-it-works) · [**Results**](#results-on-the-real-conveyor) · [**Quick start**](#quick-start) · [**Docs**](#documentation) · [**Tiếng Việt**](README.vi.md)
 
 <img src="docs/media/demo_cycle.gif" alt="Left: recorded camera frames of one parcel being stopped, inspected and passed. Right: the 3D twin replaying the same events" width="900">
 
-<sub>One automatic cycle, real time. Left: frames recorded by the station camera on 2026-11-25, with the arrival detector drawn on top. Right: the Vision GUI's 3D twin replaying the same recorded events (a simulation of where the parcel is on the belt). The full 52 s video with a rejected parcel and a belt-reversal recovery: **[docs/media/demo.mp4](docs/media/demo.mp4)**. All of it is rebuilt from the recordings by [`scripts/make_demo_video.py`](scripts/make_demo_video.py).</sub>
+<sub>One automatic cycle in real time. <b>Left:</b> frames recorded by the station camera on 2026-11-25, with the arrival detector drawn on top. <b>Right:</b> the GUI's 3D twin replaying the same recorded events. Label text is blurred.<br>
+▶️ <b><a href="docs/media/demo.mp4">Full 52 s video</a></b>: a passed parcel, a rejected label and a belt-reversal recovery.</sub>
 
+</div>
 
-| The vision pipeline on one real parcel |
-|:--:|
-| <img src="docs/media/inspection_steps.png" alt="Four panels: burst sharpness scores, QR found with its corners, label rectified on the QR, PASS decision" width="900"> |
-| <sub>1. sharpest of 15 frames → 2. QR located by its finder patterns → 3. label warped to a 1050×1480 canvas with a 4-DOF similarity transform → 4. decision. Personal fields on the label are pixelated.</sub> |
+<br>
+
+| 🎯 QR decoded on real bursts | ⏱️ Capture + inspection | 🛑 Camera stops in view | 🧪 Test suite |
+|:--:|:--:|:--:|:--:|
+| **401 / 405** frames | **2.21 s** median | **10 / 10** parcels | **128** passed |
+
+## Highlights
+
+- **No sensor at the inspection point.** The camera itself watches the running belt, tracks the parcel and sends STOP with a 0.12 s latency prediction, so the parcel lands fully in view.
+- **Robust QR reading.** Sharpest of a 15-frame burst, ZXing-C++ on seven image variants, and a decode must agree on at least half of the burst.
+- **Label rectified on the QR.** A 4-DOF similarity fit on the QR corners instead of a homography: 8× less error at the far end of the label.
+- **Recovers its own mistakes.** If a parcel overshoots, the belt backs it up under the camera; if that fails it goes to manual review, never to a wrong bin.
+- **Safe hardware link.** UDP with ACK, retries and a 3 s watchdog on the ESP32; STOP is always available and the GUI never blocks.
+- **Everything is reproducible.** Every automatic run is recorded, and every figure, GIF and number in this README is regenerated from those recordings by a script.
+
+## Demo
+
+<table>
+  <tr>
+    <th width="50%">Parcel arrival: camera trigger</th>
+    <th width="50%">Inspection steps on one label</th>
+  </tr>
+  <tr>
+    <td><img src="docs/media/arrival_detection.gif" alt="Camera view while a parcel rides in, with the Lab difference the detector sees"></td>
+    <td><img src="docs/media/inspection_steps.gif" alt="Sharpest frame, QR found, label rectified, PASS"></td>
+  </tr>
+  <tr>
+    <td><sub>Left: camera view, ROI and tracked parcel. Right: the Lab difference against the empty belt. STOP is sent when the parcel is fully inside and centred.</sub></td>
+    <td><sub>Sharpest of 15 frames → QR located by its finder patterns → label warped to the template → decision. Personal fields pixelated.</sub></td>
+  </tr>
+  <tr>
+    <th>Overshoot → belt reverses → PASS</th>
+    <th>The station, from its 1:1 3D twin</th>
+  </tr>
+  <tr>
+    <td><img src="docs/media/reverse_recovery.gif" alt="Recorded frames: the parcel passes the camera, the belt reverses and the camera stops it on the way back"></td>
+    <td><img src="docs/media/station_twin.png" alt="3D model of the station: belt, gantry with webcam and ring lamp, pick sensor"></td>
+  </tr>
+  <tr>
+    <td><sub>Recorded on 2026-11-25: the parcel ran past the camera to the pick sensor, the belt reversed and the camera stopped it on the way back.</sub></td>
+    <td><sub>Belt, gantry, camera 40 cm above the belt, lamp and pick sensor, from the CAD meshes. The hardware has been taken apart, so there is no photo.</sub></td>
+  </tr>
+</table>
+
+Nothing here is staged: camera frames come from the station's own recordings and the twin replays the recorded events ([`scripts/make_readme_media.py`](scripts/make_readme_media.py), [`scripts/make_demo_video.py`](scripts/make_demo_video.py)).
 
 ## Vision GUI
 
-<img src="docs/media/vision_gui.png" alt="Vision GUI: camera view with the detector box, last parcel inspected, 3D twin of the station, conveyor panel, history table" width="900">
+<p align="center">
+  <img src="docs/media/vision_gui.png" alt="Vision GUI: camera view with the detector box, last parcel inspected, 3D twin of the station, conveyor panel, history table" width="900">
+</p>
 
-`run_vision_gui.bat` (or `python -m machine_vision.vision_gui`) opens a single-window station GUI: live camera with the arrival ROI, the last parcel inspected, a 1:1 3D twin of the station (belt, gantry, camera, lamp and pick sensor from the CAD model) that follows the parcel through the cycle, the conveyor panel (default PWM 40) and the history. The screenshot above is the real window fed with two recorded parcels ([`scripts/make_gui_screenshot.py`](scripts/make_gui_screenshot.py)). The 3D view needs `pyvista` and `pyvistaqt`; without them the GUI runs without it.
+A single-window station GUI (`run_vision_gui.bat`, or `python -m machine_vision.vision_gui`):
+
+- live camera with the arrival ROI and the tracked parcel;
+- the last parcel inspected, with its decision and timing;
+- a 1:1 3D twin of the station that follows the parcel through the cycle;
+- the conveyor panel (default PWM 40) and the history table.
+
+The screenshot is the real window fed with two recorded parcels ([`scripts/make_gui_screenshot.py`](scripts/make_gui_screenshot.py)). The 3D view needs `pyvista` and `pyvistaqt`; without them the GUI runs without it.
 
 ## How it works
 
-> New to machine vision? [How it was built](docs/how-it-was-built.md) explains every step below with figures from real frames.
+> [!TIP]
+> New to machine vision? **[How it was built](docs/how-it-was-built.md)** walks through every step below with figures from real frames ([Tiếng Việt](docs/vi/QUY_TRINH_XAY_DUNG.md)).
 
 ```mermaid
 flowchart LR
@@ -66,9 +102,11 @@ flowchart LR
     DEC -->|PASS| ROBOT["Robot pick point"]
 ```
 
-### 1. Camera trigger: when to stop the belt
+<details>
+<summary><b>1. Camera trigger: when to stop the belt</b> (<code>services/arrival.py</code>)</summary>
+<br>
 
-`services/arrival.py` replaces a photo sensor at the inspection point. Each frame (ROI resized to 320 px wide):
+Each frame, with the ROI resized to 320 px wide:
 
 | Step | What it does | Why |
 |---|---|---|
@@ -80,7 +118,11 @@ flowchart LR
 
 Speed is the median of frame-to-frame steps of the parcel ends over 8 frames. Medians make a hand leaving the parcel or a shadow harmless. If the parcel still overshoots, the cycle backs the belt up under the camera.
 
-### 2. Inspection
+</details>
+
+<details>
+<summary><b>2. Inspection: best frame, QR, rectification, decision</b> (<code>services/pipeline.py</code>)</summary>
+<br>
 
 | Stage | Method |
 |---|---|
@@ -88,12 +130,16 @@ Speed is the median of frame-to-frame steps of the parcel ends over 8 frames. Me
 | Best frame | Score = variance of Laplacian + 0.02 · Tenengrad |
 | QR | ZXing-C++ on several variants (gray, CLAHE, unsharp, upscale, Otsu, adaptive threshold, inverted), OpenCV as fallback. The 1:1:3:1:1 finder pattern makes it rotation invariant, and Reed–Solomon corrects damaged modules |
 | Stability | The same text must decode on ≥ 50 % of the burst (crop around the first hit) |
-| Label rectification | The 4 QR corners are mapped onto their fixed position on the label template with a least-squares **similarity** transform (Umeyama: rotation, uniform scale, shift). A full homography turned 2 px of corner noise into visible skew at the far end of the label (logo found 26–34/42 frames vs 42/42) |
-| Decision | Waybill → `orders` table → destination bin. Unknown waybill or no QR → REJECT/REVIEW |
+| Label rectification | The 4 QR corners are mapped onto their fixed position on the label template with a least-squares **similarity** transform (Umeyama: rotation, uniform scale, shift). With 2 px of corner noise, a homography gave 30.7 px median error at the far end of the label versus 3.6 px for the similarity |
+| Decision | Waybill → `orders` table → destination bin. Unknown waybill or no QR → REJECT / REVIEW |
 
-Logo verification (SIFT + RANSAC) and carton damage checks are implemented (`readers/logo_reader.py`, `services/damage.py`) but **switched off on the station since 2026-11-23**: sorting runs on the QR only. See [limitations](#limitations).
+Logo verification (SIFT + RANSAC) and carton damage checks are implemented (`readers/logo_reader.py`, `services/damage.py`) but **switched off on the station since 2026-11-23**: sorting runs on the QR only.
 
-### 3. Talking to the hardware
+</details>
+
+<details>
+<summary><b>3. Talking to the hardware</b> (<code>controllers/conveyor_udp.py</code>)</summary>
+<br>
 
 | Link | Physical | Frame | Reliability |
 |---|---|---|---|
@@ -102,7 +148,9 @@ Logo verification (SIFT + RANSAC) and carton damage checks are implemented (`rea
 | Camera | USB UVC (Media Foundation) | YUY2 frames | Frame grabber thread keeps only the newest frame |
 | Database | HTTPS (Supabase REST) | JSON row per parcel | Written to a JSONL outbox first (atomic `os.replace`), retried every 10 s; `upsert` on `inspection_uuid` so retries never duplicate |
 
-The GUI never blocks: camera, UDP commands, the automatic cycle and uploads run on worker threads and report back through Qt signals. Run buttons unlock only after a PING and a STOP are acknowledged, and STOP is always available.
+Camera, UDP commands, the automatic cycle and uploads run on worker threads and report back through Qt signals. Run buttons unlock only after a PING and a STOP are acknowledged, and STOP is always available.
+
+</details>
 
 ## Results on the real conveyor
 
@@ -118,7 +166,9 @@ Measured from the recordings of 2026-11-25. Every automatic run saves its frames
 | Camera stop → pick point (PASS) | 4.44 s median |
 | Camera trigger, replay of the last two runs with the current code | 10 / 10 parcels stopped fully inside the view |
 
-### Robustness when the scene no longer matches the reference
+<details>
+<summary><b>Robustness when the scene no longer matches the reference</b></summary>
+<br>
 
 The station will be moved and the empty-belt reference will be stale. [`scripts/background_robustness.py`](scripts/background_robustness.py) replays the real arrival frames of those 10 parcels against the **old** reference with the frames altered, after 6 s of empty belt:
 
@@ -133,19 +183,29 @@ The station will be moved and the empty-belt reference will be stale. [`scripts/
 
 A missed parcel is still caught: the pick-point sensor sees it, the belt reverses it under the camera, and if that fails too it is logged MANUAL_REVIEW and sent to the reject bin. It is never sorted to a wrong bin. The fix for large changes is one click on site: **Chụp nền trống** (capture empty background).
 
+</details>
+
 ## Quick start
 
-Requirements: Windows 10/11, Python 3.12 (3.11 works), a UVC webcam for live use.
+**Requirements:** Windows 10/11, Python 3.12 (3.11 works), a UVC webcam for live use.
 
 ```powershell
 git clone https://github.com/nguyenhoangkhanh19082005-collab/parcel-vision-system.git
 cd parcel-vision-system
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt -e .
-.\.venv\Scripts\python.exe -m machine_vision.app --config .\config\default.yaml
 ```
 
-The GUI starts without a camera, ESP32 or database. The interface is in Vietnamese:
+Then launch either GUI. Both start without a camera, ESP32 or database:
+
+```powershell
+.\run_vision_gui.bat                                                          # Vision GUI with the 3D twin
+.\.venv\Scripts\python.exe -m machine_vision.app --config .\config\default.yaml   # full station GUI
+```
+
+<details>
+<summary><b>First run on the station</b> (the interface is in Vietnamese)</summary>
+<br>
 
 1. **Kết nối camera** (connect camera) → with the belt empty, **Chụp nền trống** (capture empty background).
 2. Put a parcel under the camera → **Kiểm tra tay** (manual inspection) to test the vision pipeline.
@@ -154,14 +214,16 @@ The GUI starts without a camera, ESP32 or database. The interface is in Vietname
 
 Database (optional): copy `.env.example` to `.env` and fill `SUPABASE_URL` and `SUPABASE_KEY`. Without it the station runs in local test mode.
 
-Without hardware:
+Firmware: open [`firmware/conveyor_sensor/conveyor_sensor.ino`](firmware/conveyor_sensor/conveyor_sensor.ino) in Arduino IDE (ESP32 board package, `Ethernet` library for the W5500). Flashing steps: [`NAP_FIRMWARE.md`](firmware/conveyor_sensor/NAP_FIRMWARE.md).
+
+</details>
+
+**Without hardware:**
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest -q          # 128 tests, includes a simulated ESP32 over UDP
-.\.venv\Scripts\python.exe scripts\replay_station_runs.py logs\runs\<run>   # replay your own recordings
+.\.venv\Scripts\python.exe -m pytest -q                                       # 128 tests, includes a simulated ESP32 over UDP
+.\.venv\Scripts\python.exe scripts\replay_station_runs.py logs\runs\<run>     # replay your own recordings
 ```
-
-Firmware: open [`firmware/conveyor_sensor/conveyor_sensor.ino`](firmware/conveyor_sensor/conveyor_sensor.ino) in Arduino IDE (ESP32 board package, `Ethernet` library for the W5500). Flashing steps: [`NAP_FIRMWARE.md`](firmware/conveyor_sensor/NAP_FIRMWARE.md).
 
 ## Hardware
 
@@ -175,59 +237,66 @@ Firmware: open [`firmware/conveyor_sensor/conveyor_sensor.ino`](firmware/conveyo
 
 Wiring: [`hardware/esp32_conveyor_schematic.png`](hardware/esp32_conveyor_schematic.png).
 
-## Repository layout
+<details>
+<summary><b>Repository layout</b></summary>
+<br>
 
 ```text
 src/machine_vision/
-  services/arrival.py        camera trigger (background difference, tracking, stop rule)
-  services/station_cycle.py  automatic cycle: run, stop, inspect, release, back-up
-  services/pipeline.py       inspection: best frame, QR, rectification, decision
-  readers/qr_reader.py       ZXing-C++ with image variants, OpenCV fallback
-  imaging/perspective.py     QR-anchored similarity / homography rectification
+  services/arrival.py          camera trigger (background difference, tracking, stop rule)
+  services/station_cycle.py    automatic cycle: run, stop, inspect, release, back-up
+  services/pipeline.py         inspection: best frame, QR, rectification, decision
+  readers/qr_reader.py         ZXing-C++ with image variants, OpenCV fallback
+  imaging/perspective.py       QR-anchored similarity / homography rectification
   controllers/conveyor_udp.py  UDP client: ACK, retries, events
   controllers/fake_esp32.py    software ESP32 for tests
-  repositories/              Supabase order lookup and sorting_logs outbox
-  ui/                        PyQt6 main window, worker threads, run recorder, digital twin
-  vision_gui/                standalone Vision GUI with the 1:1 3D twin (PyVista)
-assets/station_twin/        CAD meshes of the gantry, camera, lamp and sensor for the twin
-config/default.yaml          every threshold, with the measurement behind it in comments
-firmware/conveyor_sensor/    ESP32 conveyor firmware (UDP, watchdog, AUTO stop)
-scripts/                     replay, rehearsal, calibration, robustness test, README media and demo video
-tests/                       pytest suite
-docs/                        design notes and the Vietnamese operator guide
+  repositories/                Supabase order lookup and sorting_logs outbox
+  ui/                          PyQt6 main window, worker threads, run recorder, digital twin
+  vision_gui/                  standalone Vision GUI with the 1:1 3D twin (PyVista)
+assets/station_twin/           CAD meshes of the gantry, camera, lamp and sensor for the twin
+config/default.yaml            every threshold, with the measurement behind it in comments
+firmware/conveyor_sensor/      ESP32 conveyor firmware (UDP, watchdog, AUTO stop)
+scripts/                       replay, rehearsal, calibration, robustness test, README media and demo video
+tests/                         pytest suite
+docs/                          design notes, beginner walkthrough, Vietnamese operator guide
 ```
+
+</details>
 
 ## Documentation
 
 | Document | Content |
 |---|---|
-| [docs/how-it-was-built.md](docs/how-it-was-built.md) | **Start here:** how the station was built step by step, every algorithm with figures from real frames, and the field faults |
-| [docs/station_auto_cycle.md](docs/station_auto_cycle.md) | Automatic cycle, field faults and how each was fixed |
-| [docs/esp32_contract.md](docs/esp32_contract.md) | UDP protocol between PC and ESP32 |
-| [docs/architecture.md](docs/architecture.md) | Software architecture |
-| [docs/vision_redesign.md](docs/vision_redesign.md) | Why the pipeline looks like it does |
-| [docs/vi/HUONG_DAN_VAN_HANH.md](docs/vi/HUONG_DAN_VAN_HANH.md) | Operator guide (Vietnamese) |
-| [docs/vi/Giai_thich_nguyen_ly_Vision.pdf](docs/vi/Giai_thich_nguyen_ly_Vision.pdf) | Vision explained from zero, with figures and Q&A (Vietnamese) |
-| [logs/CHANGELOG.md](logs/CHANGELOG.md) | Day-by-day engineering log |
+| 📘 [How it was built](docs/how-it-was-built.md) · [Tiếng Việt](docs/vi/QUY_TRINH_XAY_DUNG.md) | **Start here:** how the station was built step by step, every algorithm with figures from real frames, and the field faults |
+| [Automatic cycle](docs/station_auto_cycle.md) | The station cycle, field faults and how each was fixed |
+| [ESP32 contract](docs/esp32_contract.md) | UDP protocol between PC and ESP32 |
+| [Architecture](docs/architecture.md) | Software architecture |
+| [Vision redesign](docs/vision_redesign.md) | Why the pipeline looks like it does |
+| [Operator guide](docs/vi/HUONG_DAN_VAN_HANH.md) | Installation, operation, troubleshooting (Vietnamese) |
+| [Vision explained (PDF)](docs/vi/Giai_thich_nguyen_ly_Vision.pdf) | Vision from zero, with figures and Q&A (Vietnamese) |
+| [Changelog](logs/CHANGELOG.md) | Day-by-day engineering log |
 
-## Limitations
+## Limitations and roadmap
 
-- Logo and damage inspection are implemented but disabled on the station since 2026-11-23. Their earlier results came from offline samples, not from conveyor runs.
-- Stopping is open-loop in time: no belt encoder. The camera trigger compensates with a measured latency and backs up on overshoot.
-- The camera trigger needs an empty-belt reference taken on site. Strong lighting changes (≤ 0.5× brightness) can miss parcels without raising a fault.
-- Exposure is fixed: a much brighter room can wash out the label until the exposure is re-measured.
+| Today | Next |
+|---|---|
+| Logo and damage inspection implemented but disabled on the station since 2026-11-23; their earlier results came from offline samples | Re-enable damage detection with conveyor-recorded training data |
+| Stopping is open-loop in time (no belt encoder); compensated by measured latency and back-up on overshoot | Belt encoder for position-based stopping |
+| The camera trigger needs an empty-belt reference taken on site; light at ≤ 0.5× can miss parcels without a fault | Automatic exposure calibration against the label white |
+| Exposure is fixed; a much brighter room can wash out the label | Small anonymised sample run in the repository so the replay tools work out of the box |
 
-## Roadmap
+## Part of a larger system
 
-- Belt encoder for position-based stopping.
-- Automatic exposure calibration against the label white.
-- Re-enable damage detection with conveyor-recorded training data.
-- Small anonymised sample run in the repository so the replay tools work out of the box.
+This repository is the vision and conveyor subsystem of a parcel-sorting cell with a 6-axis robot arm, a digital twin and a web dashboard: **[vision-robotic-parcel-sorting](https://github.com/nguyenhoangkhanh19082005-collab/vision-robotic-parcel-sorting)**.
 
-## Author
+## Acknowledgements
 
-Nguyen Hoang Khanh, vision and conveyor subsystem of the parcel-sorting cell project (2026).
+Built on [OpenCV](https://opencv.org/), [ZXing-C++](https://github.com/zxing-cpp/zxing-cpp), [PyQt6](https://www.riverbankcomputing.com/software/pyqt/), [PyVista](https://pyvista.org/), [NumPy](https://numpy.org/) and [Supabase](https://supabase.com/).
 
-## License
+## Citation
 
-[MIT](LICENSE).
+If this project helps your work, please cite it. GitHub's **Cite this repository** button gives the details from [`CITATION.cff`](CITATION.cff).
+
+## Author and license
+
+Nguyen Hoang Khanh, 2026. Released under the [MIT License](LICENSE).
