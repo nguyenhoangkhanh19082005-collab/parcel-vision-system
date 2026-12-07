@@ -9,7 +9,7 @@
 ![PyQt6](https://img.shields.io/badge/GUI-PyQt6-41CD52?logo=qt&logoColor=white)
 ![ZXing-C++](https://img.shields.io/badge/QR-ZXing--C%2B%2B-555)
 ![ESP32](https://img.shields.io/badge/Firmware-ESP32%20%2B%20W5500-E7352C?logo=espressif&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-119%20passed-2ea44f)
+![Tests](https://img.shields.io/badge/tests-128%20passed-2ea44f)
 
 [Tiếng Việt](README.vi.md) · [How it works](#how-it-works) · [Results](#results-on-the-real-conveyor) · [Quick start](#quick-start) · [Docs](#documentation)
 
@@ -33,12 +33,21 @@ It is one part of a larger sorting cell (6-axis robot arm, digital twin, web das
 
 ## Demo
 
-<!-- DEMO VIDEO: drag the .mp4 into this README in the GitHub web editor and paste the generated link on the line below. -->
+<img src="docs/media/demo_cycle.gif" alt="Left: recorded camera frames of one parcel being stopped, inspected and passed. Right: the 3D twin replaying the same events" width="900">
+
+<sub>One automatic cycle, real time. Left: frames recorded by the station camera on 2026-11-25, with the arrival detector drawn on top. Right: the Vision GUI's 3D twin replaying the same recorded events (a simulation of where the parcel is on the belt). The full 52 s video with a rejected parcel and a belt-reversal recovery: **[docs/media/demo.mp4](docs/media/demo.mp4)**. All of it is rebuilt from the recordings by [`scripts/make_demo_video.py`](scripts/make_demo_video.py).</sub>
+
 
 | The vision pipeline on one real parcel |
 |:--:|
 | <img src="docs/media/inspection_steps.png" alt="Four panels: burst sharpness scores, QR found with its corners, label rectified on the QR, PASS decision" width="900"> |
 | <sub>1. sharpest of 15 frames → 2. QR located by its finder patterns → 3. label warped to a 1050×1480 canvas with a 4-DOF similarity transform → 4. decision. Personal fields on the label are pixelated.</sub> |
+
+## Vision GUI
+
+<img src="docs/media/vision_gui.png" alt="Vision GUI: camera view with the detector box, last parcel inspected, 3D twin of the station, conveyor panel, history table" width="900">
+
+`run_vision_gui.bat` (or `python -m machine_vision.vision_gui`) opens a single-window station GUI: live camera with the arrival ROI, the last parcel inspected, a 1:1 3D twin of the station (belt, gantry, camera, lamp and pick sensor from the CAD model) that follows the parcel through the cycle, the conveyor panel (default PWM 40) and the history. The screenshot above is the real window fed with two recorded parcels ([`scripts/make_gui_screenshot.py`](scripts/make_gui_screenshot.py)). The 3D view needs `pyvista` and `pyvistaqt`; without them the GUI runs without it.
 
 ## How it works
 
@@ -148,7 +157,7 @@ Database (optional): copy `.env.example` to `.env` and fill `SUPABASE_URL` and `
 Without hardware:
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest -q          # 119 tests, includes a simulated ESP32 over UDP
+.\.venv\Scripts\python.exe -m pytest -q          # 128 tests, includes a simulated ESP32 over UDP
 .\.venv\Scripts\python.exe scripts\replay_station_runs.py logs\runs\<run>   # replay your own recordings
 ```
 
@@ -179,9 +188,11 @@ src/machine_vision/
   controllers/fake_esp32.py    software ESP32 for tests
   repositories/              Supabase order lookup and sorting_logs outbox
   ui/                        PyQt6 main window, worker threads, run recorder, digital twin
+  vision_gui/                standalone Vision GUI with the 1:1 3D twin (PyVista)
+assets/station_twin/        CAD meshes of the gantry, camera, lamp and sensor for the twin
 config/default.yaml          every threshold, with the measurement behind it in comments
 firmware/conveyor_sensor/    ESP32 conveyor firmware (UDP, watchdog, AUTO stop)
-scripts/                     replay, rehearsal, calibration, README media, robustness test
+scripts/                     replay, rehearsal, calibration, robustness test, README media and demo video
 tests/                       pytest suite
 docs/                        design notes and the Vietnamese operator guide
 ```
@@ -216,3 +227,7 @@ docs/                        design notes and the Vietnamese operator guide
 ## Author
 
 Nguyen Hoang Khanh, vision and conveyor subsystem of the parcel-sorting cell project (2026).
+
+## License
+
+[MIT](LICENSE).

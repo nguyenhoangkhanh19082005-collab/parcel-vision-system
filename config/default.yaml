@@ -397,3 +397,28 @@ label_formats:
     logo:
       template_path: "assets/logo/spx_template_a7_qr28.png"
       calibration_path: "config/calibration/logo_calibration_a7_qr28.json"
+
+# Vision GUI (python -m machine_vision.vision_gui), 2026-11-27.
+vision_gui:
+  # 3D twin at 1:1, millimetres. Frame: origin on the table under the belt centre,
+  # X across the belt, Y along it (parcels flow towards +Y), Z up.
+  # "đo" = measured; "CAD" = station STEP; "ước lượng" = estimate, check with a tape.
+  twin:
+    belt_length: 400          # đo (assets/conveyor_photos/kich_thuoc.txt)
+    belt_width: 100           # đo
+    belt_top: 84              # đo: đế tới mặt băng 8,4 cm
+    # Camera view at belt level, measured on config/calibration/empty_belt.png (25/11):
+    # the 100 mm belt spans ~840 of 2560 px -> 8.4 px/mm -> 305 x 171 mm.
+    view_across: 305
+    view_along: 171
+    image_flow_down: true     # kiện chạy từ mép trên xuống mép dưới ảnh
+    # Lens above the belt surface. installation.camera_to_belt_cm says 40 cm and parcel
+    # sizes in the 25/11 images agree; the CAD gantry puts the lens at 135 mm, so the twin
+    # lifts the camera assembly to this value. Measure and correct.
+    camera_height: 400        # ước lượng, cần đo
+    camera_y: 72.5            # CAD (tâm ống kính dọc băng), cần đo
+    sensor_y: 176             # CAD (E18-D80NK), cần đo
+    sensor_height: 32         # CAD: tia cảm biến cao hơn mặt băng
+    pick_stop_y: 150          # ước lượng: tâm kiện khi dừng ở điểm gắp
+    parcel_size: [90, 120, 60]  # kiện thử (ngang, dọc, cao)
+    speed_per_pwm: 1.0        # ước lượng: mm/s mỗi bước PWM khi chưa có số đo từ camera

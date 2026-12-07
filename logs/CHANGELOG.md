@@ -1,5 +1,26 @@
 # CHANGELOG — MachineVision
 
+## 2026-11-27 — developer (GUI Vision riêng, mô hình trạm 1:1)
+- GUI mới chỉ cho phần Vision + băng tải: `src/machine_vision/vision_gui/` (chạy `run_vision_gui.bat`
+  hoặc `python -m machine_vision.vision_gui`). GUI cũ `ui/main_window.py` giữ nguyên vì SortingStation kế thừa nó.
+  - Giao diện sáng kiểu phần mềm bàn thí nghiệm (`vision_gui/theme.py`): nền nhôm, khung kẻ 1 px, chữ Segoe UI,
+    mã vận đơn chữ Bahnschrift; điểm nhấn duy nhất là nút Dừng toàn trạm viền sọc vàng-đen (phím Esc).
+  - Dùng lại CameraWorker, TaskThread, AutoCycleThread, ConveyorPanel, VisionPipeline, reporter.
+- Mô hình 3D 1:1 (`vision_gui/twin_view.py`, PyVista):
+  - Băng tải theo mô hình tham số (đo bằng thước), gá camera, webcam, đèn ring, cảm biến E18 lấy lưới CAD
+    từ STEP toàn trạm (`scripts/build_station_twin.py` → `assets/station_twin/*.ply`, đã giảm lưới, 800 KB).
+  - Vùng camera nhìn thấy đo trên ảnh nền 25/11: mặt băng 100 mm ≈ 840 px → 305 × 171 mm.
+  - Kiện chạy theo dữ liệu thật: vị trí đo từ bộ phát hiện kiện (tín hiệu mới `AutoCycleThread.parcel_seen`,
+    tùy chọn, SortingStation không dùng), pha chu trình, tốc độ băng; nút "Nhìn qua camera" để so với ảnh thật.
+  - Số đo cần xác nhận ghi trong `config/default.yaml` → `vision_gui.twin` (độ cao camera 40 cm theo config
+    Vision, trong khi CAD đặt ống kính ở 135 mm; vị trí camera, cảm biến dọc băng).
+- Sửa sau khi chạy thật (27/11 chiều): hộp thoại nền đen chữ đen khi Windows để chế độ tối → app dùng
+  style Fusion + bảng màu sáng (`theme.light_palette`), QSS thêm nền cho QDialog/QMessageBox.
+  PWM băng tải mặc định 40; chạy tự động dùng đúng giá trị thanh PWM (nới `speed_range` nếu kéo cao hơn 50).
+- `tests/test_vision_gui.py` (9 test). Toàn bộ: MachineVision 193 test đạt, SortingStation 22 test đạt.
+- File: `src/machine_vision/vision_gui/*`, `src/machine_vision/ui/auto_cycle.py`, `config/default.yaml`,
+  `scripts/build_station_twin.py`, `assets/station_twin/`, `pyproject.toml`, `run_vision_gui.bat`.
+
 ## 2026-11-25 — developer (chặn lăn chuột, hoàn thiện để nộp, đẩy lên GitHub)
 - Lỗi người vận hành báo: lăn chuột trên GUI làm thanh trượt (PWM băng tải, jog khớp robot ở tab Robot) đổi giá
   trị. Khi robot đang kết nối, đây là một lệnh chuyển động ngoài ý muốn.

@@ -4,7 +4,9 @@ Tài liệu này kể lại cách trạm Vision được làm ra: bắt đầu t
 
 Người mới có thể đọc lần lượt từ đầu. Người đã làm thị giác máy có thể đọc thẳng các mục 4 đến 7.
 
-<!-- MEDIA: ảnh toàn cảnh trạm (camera, đèn, băng tải, hộp ESP32), chụp chéo 45° -->
+<img src="../media/station_twin.png" alt="Mô hình 3D của trạm: băng tải, giá đỡ với webcam và đèn vòng cách mặt băng 40 cm, cảm biến gắp" width="560">
+
+<sub>Trạm được render từ mô hình 3D (lưới CAD, camera đặt ở độ cao 40 cm theo cấu hình). Phần cứng đã được tháo, nên không còn ảnh chụp thật.</sub>
 
 **Mục lục**
 
@@ -48,8 +50,6 @@ Dòng cuối cùng quyết định nhiều thiết kế phía sau. Hệ thống 
 **Camera nhìn thẳng xuống.** Khi trục camera vuông góc mặt băng, tem gần như không bị méo phối cảnh. Điều này làm thuật toán nắn tem ở mục 7 đơn giản hơn nhiều.
 
 **Khóa phơi sáng.** Ở chế độ tự động, camera nhìn thấy băng tải tối màu nên tăng thời gian phơi sáng, làm tem trắng bị cháy. Đo trên trạm: phơi sáng tự động chỉ đọc được QR ở 33–50 % khung, khóa ở mức −7 (khoảng 1/128 s) đọc được 93–100 %. Thời gian phơi sáng ngắn còn làm kiện đang chạy ít bị nhòe.
-
-<!-- MEDIA: hai ảnh tem cạnh nhau, phơi sáng tự động (tem cháy trắng) và khóa -7 -->
 
 **Đèn cố định.** Đèn LED đặt cạnh camera. Ánh sáng ổn định thì các ngưỡng xử lý mới dùng được lâu dài. Mặt băng bóng phản chiếu đèn thành vệt sáng; vệt này được xử lý bằng phần mềm ở mục 4.
 
@@ -105,7 +105,9 @@ Mã nguồn: [`services/arrival.py`](../../src/machine_vision/services/arrival.p
 
 Nếu kiện vẫn trôi quá (băng nhanh, mạng trễ), chu trình cho băng chạy lùi đưa kiện về dưới camera.
 
-<!-- MEDIA: video 5-10 s, kiện trôi quá camera, băng tự chạy lùi rồi dừng đúng chỗ -->
+<img src="../media/reverse_recovery.gif" alt="Khung hình đã ghi: kiện trôi qua camera, băng chạy lùi và camera dừng kiện trên đường quay về" width="760">
+
+<sub>Ghi ngày 25/11/2026 (kiện thứ 4 của phiên): kiện trôi qua camera tới cảm biến gắp, băng chạy lùi, camera dừng kiện trên đường quay về, kiện đạt. Bên phải là mô hình 3D phát lại đúng các sự kiện đó.</sub>
 
 **Đã thử và bỏ.** Ngưỡng chênh lệch xám đơn giản (không dùng Lab) nhầm bóng đổ thành kiện. Lấy tốc độ bằng trung bình (không phải trung vị) bị sai mỗi khi tay người rút khỏi kiện. Gộp chung chuyển động của hai đầu kiện bị sai khi một đầu dính vào vệt chói (xem mục 11).
 
@@ -200,11 +202,13 @@ stateDiagram-v2
 
 Máy tính gửi lệnh tới ESP32 qua UDP trên Ethernet và chờ xác nhận (ACK); không có ACK thì gửi lại. ESP32 tự dừng băng khi mất liên lạc 3 s. Giao thức chi tiết ở [`esp32_contract.md`](../esp32_contract.md).
 
-<!-- MEDIA: video 20-30 s, một chu trình đầy đủ: kiện chạy vào, dừng, kết quả PASS trên GUI, băng chạy tới điểm gắp -->
+<img src="../media/demo_cycle.gif" alt="Một chu trình đầy đủ từ khung hình đã ghi, bên cạnh mô hình 3D" width="760">
+
+<sub>Một chu trình đầy đủ từ dữ liệu ghi (kiện thứ 1). Video đầy đủ có thêm kiện bị loại: [../media/demo.mp4](../media/demo.mp4).</sub>
 
 ## 10. Kiểm chứng: phát lại dữ liệu và kiểm thử
 
-- **Kiểm thử tự động:** 119 test, gồm một ESP32 giả lập qua UDP, chạy không cần phần cứng: `python -m pytest -q`.
+- **Kiểm thử tự động:** 128 test, gồm một ESP32 giả lập qua UDP, chạy không cần phần cứng: `python -m pytest -q`.
 - **Phát lại phiên chạy:** [`scripts/replay_station_runs.py`](../../scripts/replay_station_runs.py) đưa các khung hình đã ghi qua thuật toán hiện tại. Sửa bộ phát hiện xong thì phát lại để chắc chắn không làm hỏng những kiện trước đây đã dừng đúng.
 - **Thử độ bền với thay đổi nền:** [`scripts/background_robustness.py`](../../scripts/background_robustness.py) làm tối, làm sáng, dịch, xoay khung hình thật và đặt thêm vật lạ, rồi đếm số kiện vẫn dừng đúng. Kết quả ở [README](../../README.vi.md#khi-cảnh-thật-không-còn-giống-ảnh-nền).
 
@@ -233,6 +237,7 @@ Không cần phần cứng để xem thuật toán chạy:
 python -m pytest -q                                  # toàn bộ kiểm thử
 python scripts/replay_station_runs.py logs/runs/<phiên>   # phát lại dữ liệu bạn tự ghi
 python scripts/make_algorithm_figures.py logs/runs/<phiên>/p01   # sinh lại các hình trong tài liệu này
+python scripts/make_demo_video.py logs/runs/<phiên>              # video demo và ảnh động (camera + mô hình 3D)
 ```
 
 Nếu muốn làm một khâu Vision tương tự cho bài toán khác, thứ tự nên theo là thứ tự các mục 1 đến 11 ở trên: viết yêu cầu bằng con số, cố định phần cứng và ánh sáng, thu dữ liệu thật, dùng thư viện cho phần khó, thêm luật "không chắc thì không đoán", ghép với máy trạng thái có ACK và thời gian chờ, rồi chạy thật và ghi lại mọi lần chạy.

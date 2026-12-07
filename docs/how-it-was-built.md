@@ -4,7 +4,9 @@ This document walks through how the station was built: from the requirement, thr
 
 Newcomers can read it top to bottom. If you already work in machine vision, sections 4 to 7 are the core. Vietnamese version: [docs/vi/QUY_TRINH_XAY_DUNG.md](vi/QUY_TRINH_XAY_DUNG.md).
 
-<!-- MEDIA: station overview photo (camera, lamp, belt, ESP32 box), 45° view -->
+<img src="media/station_twin.png" alt="3D model of the station: belt, gantry with the webcam and ring lamp 40 cm above the belt, pick sensor" width="560">
+
+<sub>The station, rendered from its 3D twin (CAD meshes, camera at the configured 40 cm). The hardware has since been taken apart, so there is no photo.</sub>
 
 **Contents**
 
@@ -48,8 +50,6 @@ The last row drives many later choices: the system may be slow or refuse a parce
 **Straight down.** With the optical axis perpendicular to the belt the label shows almost no perspective distortion, which keeps section 7 simple.
 
 **Locked exposure.** In auto mode the camera sees the dark belt, lengthens the exposure and burns out the white label. Measured on the station: auto exposure decoded the QR on 33–50 % of frames, exposure locked at −7 (about 1/128 s) on 93–100 %. The short exposure also reduces motion blur.
-
-<!-- MEDIA: side-by-side label, auto exposure (burnt) vs locked -7 -->
 
 **Fixed lamp.** An LED lamp next to the camera. Stable light is what lets fixed thresholds keep working. The glossy belt reflects the lamp as bright bands; software handles those (section 4).
 
@@ -105,7 +105,9 @@ Code: [`services/arrival.py`](../src/machine_vision/services/arrival.py), class 
 
 If the parcel still overshoots (fast belt, network delay), the cycle reverses the belt to bring it back under the camera.
 
-<!-- MEDIA: 5-10 s clip, parcel overshoots, belt reverses and stops in place -->
+<img src="media/reverse_recovery.gif" alt="Recorded frames: the parcel passes the camera, the belt reverses and the camera stops it on the way back" width="760">
+
+<sub>Recorded on 2026-11-25 (parcel 4 of the run): the parcel ran past the camera to the pick sensor, the belt reversed, the camera stopped it on the way back and it passed. Right: the twin replaying the same events.</sub>
 
 **Tried and dropped.** A plain grey difference (no Lab) took shadows for parcels. A mean speed (instead of median) broke whenever a hand left the parcel. Pooling both ends' motion broke when one end stuck to a glare band (section 11).
 
@@ -200,11 +202,13 @@ stateDiagram-v2
 
 The PC sends commands to the ESP32 over UDP/Ethernet and waits for an ACK, resending when none comes. The ESP32 stops the belt by itself after 3 s without contact. Protocol: [`esp32_contract.md`](esp32_contract.md).
 
-<!-- MEDIA: 20-30 s clip, one full cycle: parcel rides in, stops, PASS on the GUI, belt carries it to the pick point -->
+<img src="media/demo_cycle.gif" alt="One full cycle from recorded frames, next to the 3D twin" width="760">
+
+<sub>One full cycle from the recording (parcel 1). Full video with a rejected parcel: [media/demo.mp4](media/demo.mp4).</sub>
 
 ## 10. Verification: replay and tests
 
-- **Automated tests:** 119 tests, including a simulated ESP32 over UDP, no hardware needed: `python -m pytest -q`.
+- **Automated tests:** 128 tests, including a simulated ESP32 over UDP, no hardware needed: `python -m pytest -q`.
 - **Replay:** [`scripts/replay_station_runs.py`](../scripts/replay_station_runs.py) feeds recorded frames through the current code. After every detector change, the old runs are replayed to make sure parcels that used to stop correctly still do.
 - **Background robustness:** [`scripts/background_robustness.py`](../scripts/background_robustness.py) darkens, brightens, shifts and rotates real frames and adds foreign objects, then counts parcels still stopped correctly. Results in the [README](../README.md#results-on-the-real-conveyor).
 
@@ -233,6 +237,7 @@ No hardware is needed to watch the algorithms run:
 python -m pytest -q                                          # all tests
 python scripts/replay_station_runs.py logs/runs/<run>        # replay your own recordings
 python scripts/make_algorithm_figures.py logs/runs/<run>/p01 # regenerate the figures in this document
+python scripts/make_demo_video.py logs/runs/<run>           # demo video and GIFs (camera + 3D twin)
 ```
 
 To build a similar vision step for another task, follow sections 1 to 11 in order: write the requirement in numbers, fix the hardware and the light, record real data, use libraries for the hard parts, add a "never guess" rule, drive the actuator with a state machine that has ACKs and timeouts, then run it for real and record every run.

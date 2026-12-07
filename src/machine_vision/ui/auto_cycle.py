@@ -76,6 +76,7 @@ def _detector_snapshot(detector: ArrivalDetector) -> dict:
 def camera_arrival(
     frames: FrameBuffer, detector: ArrivalDetector, log: TextIO | None = None,
     recorder: RunRecorder | None = None,
+    on_frame: Callable[[ArrivalDetector], None] | None = None,
 ) -> Callable[[float], bool]:
     """Blocking ``arrival(timeout)`` for CameraStationCycle: runs the detector on new frames."""
     seen = {"version": -1}
@@ -88,6 +89,8 @@ def camera_arrival(
                 seen["version"] = latest[0]
                 fired = detector.update(latest[2], latest[1])
                 _log_row(log, latest[0], latest[1], detector, fired)
+                if on_frame is not None:
+                    on_frame(detector)   # 2026-11-27: Vision GUI twin follows the parcel
                 if recorder is not None:
                     recorder.frame(latest[0], latest[1], latest[2], detector.state.present)
                     if fired:
@@ -150,6 +153,9 @@ class AutoCycleThread(QThread):
     phase_changed = pyqtSignal(str, str)
     result_ready = pyqtSignal(object)   # (InspectionResult, storage_error, upload_error)
     parcel_at_pick = pyqtSignal(object)  # InspectionResult of the parcel now at the pick point
+    # Detector state of every analysed frame while waiting for a parcel (dict, see
+    # _detector_snapshot, plus "present"/"fired"). Used by the Vision GUI twin; optional.
+    parcel_seen = pyqtSignal(object)
 
     def __init__(
         self,
@@ -271,7 +277,8 @@ class AutoCycleThread(QThread):
                 })
             log = self._open_arrival_log()
             cycle = CameraStationCycle(
-                link, capture, self.inspect, camera_arrival(self.frames, detector, log, recorder),
+                link, capture, self.inspect,
+                camera_arrival(self.frames, detector, log, recorder, on_frame=self._emit_seen),
                 settings=settings, on_phase=on_phase, on_result=on_result,
                 on_pick_ready=self._on_pick_ready, pick_done=self._pick_done, rearm=rearm,
                 parcel_passed=lambda: detector.state.passed_downstream,
@@ -291,6 +298,12 @@ class AutoCycleThread(QThread):
                 log.close()
             if recorder is not None:
                 recorder.close()
+
+    def _emit_seen(self, detector: ArrivalDetector) -> None:
+        snapshot = _detector_snapshot(detector)
+        snapshot["present"] = detector.state.present
+        snapshot["fired"] = detector.state.triggered
+        self.parcel_seen.emit(snapshot)
 
     def _open_arrival_log(self) -> TextIO | None:
         if self.log_dir is None:

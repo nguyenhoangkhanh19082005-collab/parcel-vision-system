@@ -9,7 +9,7 @@
 ![PyQt6](https://img.shields.io/badge/GUI-PyQt6-41CD52?logo=qt&logoColor=white)
 ![ZXing-C++](https://img.shields.io/badge/QR-ZXing--C%2B%2B-555)
 ![ESP32](https://img.shields.io/badge/Firmware-ESP32%20%2B%20W5500-E7352C?logo=espressif&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-119%20passed-2ea44f)
+![Tests](https://img.shields.io/badge/tests-128%20passed-2ea44f)
 
 [English](README.md) · [Nguyên lý](#nguyên-lý-hoạt-động) · [Kết quả](#kết-quả-trên-băng-tải-thật) · [Cài đặt](#cài-đặt-và-chạy) · [Tài liệu](#tài-liệu)
 
@@ -33,12 +33,21 @@ Trạm đặt phía trên băng tải rộng 100 mm, là một khâu của ô ph
 
 ## Demo
 
-<!-- VIDEO DEMO: kéo thả file .mp4 vào README trên trình sửa của GitHub, đường dẫn sinh ra dán ở dòng dưới. -->
+<img src="docs/media/demo_cycle.gif" alt="Trái: khung camera đã ghi của một kiện được dừng, kiểm tra và cho qua. Phải: mô hình 3D phát lại đúng các sự kiện đó" width="900">
+
+<sub>Một chu trình tự động, đúng tốc độ thật. Trái: khung hình camera của trạm ghi ngày 25/11/2026, có vẽ kết quả của bộ phát hiện kiện. Phải: mô hình 3D của GUI Vision phát lại đúng các sự kiện đã ghi (mô phỏng vị trí kiện trên băng). Video đầy đủ 52 s, có thêm một kiện bị loại và một lần băng chạy lùi: **[docs/media/demo.mp4](docs/media/demo.mp4)**. Toàn bộ dựng lại từ dữ liệu ghi bằng [`scripts/make_demo_video.py`](scripts/make_demo_video.py).</sub>
+
 
 | Đường ống Vision trên một kiện thật |
 |:--:|
 | <img src="docs/media/inspection_steps.png" alt="Bốn bước: điểm nét của loạt ảnh, tìm QR, nắn tem, quyết định PASS" width="900"> |
 | <sub>1. chọn ảnh nét nhất trong 15 ảnh → 2. định vị QR bằng ô vuông định vị → 3. nắn tem về khung 1050×1480 bằng phép đồng dạng 4 bậc tự do → 4. quyết định. Thông tin cá nhân trên tem đã che.</sub> |
+
+## GUI Vision
+
+<img src="docs/media/vision_gui.png" alt="GUI Vision: ảnh camera có khung phát hiện, kiện vừa kiểm tra, mô hình 3D của trạm, bảng điều khiển băng tải, bảng lịch sử" width="900">
+
+`run_vision_gui.bat` (hoặc `python -m machine_vision.vision_gui`) mở GUI một cửa sổ cho trạm: ảnh camera với vùng ROI, kiện vừa kiểm tra, mô hình 3D tỉ lệ 1:1 (băng tải, giá đỡ, camera, đèn và cảm biến gắp lấy từ CAD) đi theo kiện suốt chu trình, bảng điều khiển băng tải (mặc định PWM 40) và lịch sử. Ảnh trên là cửa sổ thật được nạp hai kiện đã ghi ([`scripts/make_gui_screenshot.py`](scripts/make_gui_screenshot.py)). Mô hình 3D cần `pyvista` và `pyvistaqt`; thiếu thì GUI vẫn chạy, chỉ không có phần 3D.
 
 ## Nguyên lý hoạt động
 
@@ -148,7 +157,7 @@ Cơ sở dữ liệu (không bắt buộc): chép `.env.example` thành `.env`, 
 Không có phần cứng:
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest -q          # 119 test, có ESP32 giả lập qua UDP
+.\.venv\Scripts\python.exe -m pytest -q          # 128 test, có ESP32 giả lập qua UDP
 .\.venv\Scripts\python.exe scripts\replay_station_runs.py logs\runs\<phien>   # phát lại dữ liệu bạn tự ghi
 ```
 
@@ -190,3 +199,7 @@ Cấu trúc thư mục xem ở [README tiếng Anh](README.md#repository-layout)
 ## Tác giả
 
 Nguyen Hoang Khanh, phụ trách phần Vision và băng tải của đồ án ô phân loại bưu kiện (2026).
+
+## Giấy phép
+
+[MIT](LICENSE).

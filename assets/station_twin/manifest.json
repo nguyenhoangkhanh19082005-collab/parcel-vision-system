@@ -1,0 +1,66 @@
+{
+ "frame": "conveyor: origin on the table under the belt centre, X across, Y along (flow +Y), Z up, mm",
+ "source": "SortingStation/assets/station_equipment (station STEP), robot base frame shifted by conveyor centre (220.0, -100.0, -43.0) mm",
+ "parts": [
+  {
+   "file": "Gia_Thanh_de_phia_cam_bien.ply",
+   "group": "Gia_camera_den_cam_bien",
+   "source": "Gia_Thanh_de_phia_cam_bien.stl"
+  },
+  {
+   "file": "Gia_Chan_khung_1.ply",
+   "group": "Gia_camera_den_cam_bien",
+   "source": "Gia_Chan_khung_1.stl"
+  },
+  {
+   "file": "Gia_Thanh_ngang_tren.ply",
+   "group": "Gia_camera_den_cam_bien",
+   "source": "Gia_Thanh_ngang_tren.stl"
+  },
+  {
+   "file": "Gia_Thanh_de_2.ply",
+   "group": "Gia_camera_den_cam_bien",
+   "source": "Gia_Thanh_de_2.stl"
+  },
+  {
+   "file": "Gia_Chan_khung_2.ply",
+   "group": "Gia_camera_den_cam_bien",
+   "source": "Gia_Chan_khung_2.stl"
+  },
+  {
+   "file": "Gia_Gia_cam_bien_M18.ply",
+   "group": "Gia_camera_den_cam_bien",
+   "source": "Gia_Gia_cam_bien_M18.stl"
+  },
+  {
+   "file": "Gia_Tay_don_webcam_den.ply",
+   "group": "Gia_camera_den_cam_bien",
+   "source": "Gia_Tay_don_webcam_den.stl"
+  },
+  {
+   "file": "Cam_bien_E18-D80NK.ply",
+   "group": "Cam_bien",
+   "source": "Cam_bien_E18-D80NK.stl"
+  },
+  {
+   "file": "Dai_oc_E18_1.ply",
+   "group": "Cam_bien",
+   "source": "Dai_oc_E18_1.stl"
+  },
+  {
+   "file": "Dai_oc_E18_2.ply",
+   "group": "Cam_bien",
+   "source": "Dai_oc_E18_2.stl"
+  },
+  {
+   "file": "Den_ring_vong.ply",
+   "group": "Den_ring",
+   "source": "Den_ring_vong.stl"
+  },
+  {
+   "file": "Webcam_C260_WebCam_Assembly.ply",
+   "group": "Webcam",
+   "source": "Webcam_C260 WebCam Assembly.stl"
+  }
+ ]
+}
